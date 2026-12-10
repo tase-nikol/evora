@@ -96,7 +96,7 @@ class RedisStreamsBroker:
         - **Poison Detection**: Stuck messages are automatically reclaimed and eventually DLQ'd
         - **Crash Safety**: All state is in Redis; consumers can restart without data loss
         - **Dead Letter Queue**: Unrecoverable messages are routed to DLQ with metadata
-        - **Idempotency Support**: Works with Evora's idempotency layer for exactly-once semantics
+        - **Idempotency Support**: Pairs with Evora's idempotency layer (effectively-once)
 
     Message Format:
         Messages in Redis Streams contain these fields:
@@ -112,7 +112,7 @@ class RedisStreamsBroker:
         - **Consumer Group**: `<group_id>` - Tracks consumer offsets and PEL
 
     Reliability Guarantees:
-        - At-least-once delivery (with idempotency layer → exactly-once)
+        - At-least-once delivery (with idempotency layer → effectively-once processing)
         - Messages survive consumer crashes
         - Automatic retry with exponential backoff
         - Poison message protection

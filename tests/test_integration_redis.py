@@ -59,13 +59,17 @@ async def test_retry_then_success():
             raise RetryableError("temporary")
 
     app.add_handler(handler)
-    await app.publish(TestEvent(data=TestEvent.Data()))
 
     # Run consumer in background briefly
     async def run():
         await app.run()
 
     task = asyncio.create_task(run())
+
+    # Start consuming first: the consumer group is created at "$" (new messages only),
+    # so publishing before it exists would skip the message on a fresh Redis.
+    await asyncio.sleep(0.5)
+    await app.publish(TestEvent(data=TestEvent.Data()))
     await asyncio.sleep(2)
     task.cancel()
 

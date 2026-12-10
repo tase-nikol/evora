@@ -87,8 +87,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **RabbitMQ Broker** (`evora.brokers.rabbitmq.RabbitMQBroker`, install with `pip install evora[rabbitmq]`)
+  - Direct exchange with durable per-channel queue and `<channel>.dlq`
+  - Durable retry via per-attempt TTL queues with exponential backoff
+  - Rejected messages are dead-lettered to the DLQ instead of dropped
+
+- **Redis-free idempotency**: `InMemoryIdempotencyStore` and durable `SQLiteIdempotencyStore`
+- Failure-injection tests for RabbitMQ (consumer crash mid-message, durable retry after consumer loss)
+- Docs: RabbitMQ broker, idempotency stores, comparison with FastStream and Celery
+
+### Changed
+- README and docstrings no longer claim "exactly-once"; Evora provides at-least-once delivery
+  with deduplication (effectively-once), with the caveats documented
+
 ### Planned for v0.3.0
-- Rabbit broker implementation
 - OpenTelemetry tracing integration
 - Prometheus metrics export
 - Structured logging with correlation IDs
