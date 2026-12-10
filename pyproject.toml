@@ -55,6 +55,11 @@ otel = [
     "opentelemetry-sdk>=1.22.0",
 ]
 
+# RabbitMQ broker
+rabbitmq = [
+    "aio-pika>=9.0",
+]
+
 # Development tools
 dev = [
     "pytest>=8.0",
@@ -62,6 +67,7 @@ dev = [
     "pytest-cov",
     "ruff",
     "mypy",
+    "aio-pika>=9.0",
 ]
 
 # Documentation (future-proof)
