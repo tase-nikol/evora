@@ -18,6 +18,9 @@ Complete API reference for the Redis Streams broker including all configuration 
 ### [RABBITMQ_BROKER.md](RABBITMQ_BROKER.md)
 API reference for the RabbitMQ broker: topology, durable retry queues, DLQ behaviour and testing.
 
+### [CODECS.md](CODECS.md)
+Consume messages that Evora did not write (other systems, legacy formats) with a custom codec.
+
 ### [IDEMPOTENCY_STORES.md](IDEMPOTENCY_STORES.md)
 Built-in idempotency stores (in-memory, SQLite, Redis) and how to write your own.
 

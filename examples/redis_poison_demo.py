@@ -73,7 +73,6 @@ async def create_app() -> App:
         # Poison detection config (aggressive for demo)
         poison_idle_ms=10_000,  # 10 seconds idle → reclaim
         poison_max_deliveries=5,  # 5 deliveries → DLQ
-        poison_check_interval_s=5.0,  # Check every 5s
     )
 
     idempotency_store = RedisIdempotencyStore(client=r)
@@ -127,7 +126,7 @@ async def handle_user_event(event: UserEvent, ctx) -> None:
     # Scenario 2: Simulate hang (no ACK, no error, just stuck)
     if CONFIG.simulate_hang_on_user == user_id:
         print(f"⏳ HANG SIMULATION for user_id={user_id}")
-        await asyncio.sleep(999999)  # Never returns - poison checker will reclaim
+        await asyncio.sleep(999999)  # Never returns - the consumer loop will reclaim it
 
     # Scenario 3: Fail with retryable error until attempt N
     if CONFIG.fail_until_attempt and attempt <= CONFIG.fail_until_attempt:
@@ -188,7 +187,7 @@ async def scenario_crash_recovery(app: App) -> None:
     print("=" * 70)
 
     print("\n⚠️  This will crash the process!")
-    print("   Restart the consumer to see poison checker reclaim the message.\n")
+    print("   Restart the consumer to see consumer loop reclaim the message.\n")
 
     CONFIG.simulate_crash_on_user = 99
 
@@ -197,7 +196,7 @@ async def scenario_crash_recovery(app: App) -> None:
     print("\n✅ Expected:")
     print("   1. Process crashes (no ACK)")
     print("   2. Message enters PEL")
-    print("   3. After 10s idle → poison checker XCLAIMs")
+    print("   3. After 10s idle → consumer loop reclaims (XAUTOCLAIM)")
     print("   4. Message reprocessed by new consumer")
     print("   5. After 5 attempts (broker poison limit) → DLQ routing")
 
@@ -215,7 +214,7 @@ async def scenario_hang_recovery(app: App) -> None:
     print("\n✅ Expected:")
     print("   1. Handler hangs forever (no ACK, no error)")
     print("   2. Message stays in PEL")
-    print("   3. After 10s idle → poison checker XCLAIMs")
+    print("   3. After 10s idle → consumer loop reclaims (XAUTOCLAIM)")
     print("   4. Message reprocessed (will hang again)")
     print("   5. After 5 deliveries → DLQ routing")
 
@@ -266,7 +265,6 @@ async def run_consumer():
     print("Poison detection:")
     print(f"  - Idle threshold: {app.broker.poison_idle_ms}ms")
     print(f"  - Max deliveries: {app.broker.poison_max_deliveries}")
-    print(f"  - Check interval: {app.broker.poison_check_interval_s}s")
     print("=" * 70)
 
     await app.run()

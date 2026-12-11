@@ -1,81 +1,49 @@
 # Evora
 
-**A production-grade event processing runtime with strict reliability guarantees.**
+**A reliability-first event processing runtime for Python microservices.**
 
+[![PyPI](https://img.shields.io/pypi/v/evora.svg)](https://pypi.org/project/evora/)
+[![CI](https://github.com/tase-nikol/evora/actions/workflows/ci.yml/badge.svg)](https://github.com/tase-nikol/evora/actions/workflows/ci.yml)
 [![Python 3.11+](https://img.shields.io/badge/python-3.11+-blue.svg)](https://www.python.org/downloads/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 [![Status: Alpha](https://img.shields.io/badge/Status-Alpha-orange.svg)](CHANGELOG.md)
 
-**📚 [Documentation](docs/) | [Examples](examples/) | [Contributing](CONTRIBUTING.md)**
+**📚 [Documentation](docs/) | [Examples](examples/) | [Changelog](CHANGELOG.md) | [Contributing](CONTRIBUTING.md)**
 
 ---
 
 ## 🎯 What is Evora?
 
-Evora is **not another Kafka wrapper**. It's a complete event processing runtime that enforces reliability patterns at the framework level.
+Evora is a small runtime that sits between your message broker and your handlers and makes the
+reliability patterns **mandatory** instead of optional: idempotency, explicit event versions,
+classified errors, durable retries and a dead letter queue.
 
-### The Problem
+It is **not** a task queue or scheduler (see the [Celery comparison](docs/COMPARISON.md)) and not a broker. It
+runs on top of Redis Streams or RabbitMQ. See [docs/COMPARISON.md](docs/COMPARISON.md) for how it
+differs from FastStream and Celery.
+
+> **Maturity:** Evora is **alpha** (see [Status](#-status)). The APIs can still change between
+> minor versions. Pin a version range, for example `evora>=0.4,<0.5`.
+
+### The problem
 
 Most event-driven systems fail in production because:
-- ❌ Developers forget to implement idempotency
-- ❌ Retry logic is inconsistent across services
-- ❌ Failed messages disappear into the void
-- ❌ Consumer crashes leave messages stuck forever
-- ❌ Schema changes break everything silently
-- ❌ No one knows what "exactly-once" really means (spoiler: it is at-least-once delivery plus deduplication)
+- Developers forget to implement idempotency
+- Retry logic is inconsistent across services
+- Failed messages disappear without a trace
+- Consumer crashes leave messages stuck
+- Schema changes break consumers silently
 
-### The Solution
+### What Evora enforces
 
-Evora makes reliability **impossible to ignore**:
-- ✅ **Strict mode by default** - Idempotency and versioning are mandatory
-- ✅ **Explicit error classification** - RetryableError vs FatalError vs ContractError
-- ✅ **Durable retry queues** - Crash-safe exponential backoff
-- ✅ **Poison message detection** - Automatic recovery from stuck processing
-- ✅ **Structured DLQ** - Full forensics for every failure
-- ✅ **Self-healing consumers** - Automatic reclaim of idle messages
-
----
-
-## 🏗️ Architecture
-
-Evora consists of three layers:
-
-```
-┌─────────────────────────────────────────────┐
-│           Application Layer                 │
-│  • Event decoding/validation                │
-│  • Idempotency enforcement                  │
-│  • Error classification                     │
-│  • Handler dispatch                         │
-└──────────────────┬──────────────────────────┘
-                   │
-┌──────────────────▼──────────────────────────┐
-│           Broker Layer                      │
-│  • Redis Streams (production)               │
-│  • RabbitMQ (aio-pika)                      │
-│  • Durable retry scheduler                  │
-│  • Poison message detector                  │
-│  • Consumer group coordination              │
-└──────────────────┬──────────────────────────┘
-                   │
-┌──────────────────▼──────────────────────────┐
-│           Storage Layer (Redis)             │
-│  • Event streams                            │
-│  • Retry delay queues (ZSET)                │
-│  • Idempotency store (SET)                  │
-│  • Dead letter queue                        │
-└─────────────────────────────────────────────┘
-```
-
-**Key Components:**
-- **`evora.core`**: Event contracts, envelopes, registry
-- **`evora.app`**: Application runtime, handler registry, `@subscribe` decorator
-- **`evora.brokers`**: Broker implementations (Redis, RabbitMQ, Memory)
-- **`evora.runtime`**: Retry policies, execution logic
-- **`evora.idempotency`**: Deduplication interfaces and Redis store
-- **`evora.errors`**: Error classification (Retryable/Fatal/Contract)
-- **`evora.schema`**: Schema governance tools and CLI
-- **`evora.observability`**: Telemetry hooks (OpenTelemetry ready)
+- **Strict mode by default:** a handler without an idempotency policy, or an event without an
+  integer `__version__`, is rejected when it is registered
+- **Explicit error classification:** `RetryableError`, `FatalError`, `ContractError`
+- **Durable retries:** exponential backoff that survives restarts
+- **Structured DLQ:** failed messages are kept with the error details
+- **Schema governance:** a CLI that blocks breaking event changes in CI
+- **Crash recovery:** unacknowledged messages are redelivered (Redis Streams also reclaims idle
+  messages from crashed consumers)
 
 ---
 
@@ -84,872 +52,472 @@ Evora consists of three layers:
 ### Installation
 
 ```bash
-pip install redis pydantic anyio
-
-# Optional: RabbitMQ broker (see docs/RABBITMQ_BROKER.md)
-pip install "evora[rabbitmq]"
+pip install evora                  # core + Redis Streams broker
+pip install "evora[rabbitmq]"      # adds the RabbitMQ broker (aio-pika)
+pip install "evora[otel]"          # adds OpenTelemetry support
 ```
 
-### Your First Event Handler
+Requires Python 3.11+.
+
+### Your first event handler
 
 ```python
+import asyncio
+
+import redis.asyncio as redis
+from pydantic import BaseModel
+
 from evora.app import App, subscribe
 from evora.brokers.redis_streams import RedisStreamsBroker
-from evora.idempotency import IdempotencyPolicy
-from evora.idempotency_redis import RedisIdempotencyStore
 from evora.core import Event
-from pydantic import BaseModel
-import redis.asyncio as redis
+from evora.idempotency import IdempotencyPolicy
+from evora.idempotency.redis_store import RedisIdempotencyStore
+
 
 # 1. Define your event
 class UserRegisteredEvent(Event):
-    __version__ = 1  # Explicit versioning required
-    
+    __version__ = 1  # explicit version is required
+
     class Data(BaseModel):
         user_id: int
         email: str
         name: str
-    
+
     data: Data
-    
+
     @classmethod
     def event_type(cls) -> str:
         return "users.registered"
 
+
 # 2. Define your handler
 @subscribe(
     UserRegisteredEvent,
-    retry="exponential",
     max_attempts=5,
     dlq=True,
     idempotency=IdempotencyPolicy(mode="event_id", ttl_seconds=86400),
 )
 async def send_welcome_email(event: UserRegisteredEvent, ctx):
-    """
-    This handler will:
-    - Be deduplicated by event ID (effectively-once processing)
-    - Retry up to 5 times on transient failures
-    - Go to DLQ if all retries fail
-    - Survive consumer crashes (poison detection)
-    """
-    await email_service.send(
-        to=event.data.email,
-        template="welcome",
-        data={"name": event.data.name},
-    )
+    # Deduplicated by event id, retried on RetryableError, sent to the DLQ when attempts run out
+    await email_service.send(to=event.data.email, template="welcome")
 
-# 3. Setup the application
-async def main():
+
+# 3. Wire it up
+async def main() -> None:
     r = redis.Redis(host="localhost", port=6379, decode_responses=False)
-    
-    broker = RedisStreamsBroker(client=r, group_id="email-service")
-    idempotency = RedisIdempotencyStore(client=r)
-    
+
     app = App(
-        broker=broker,
+        broker=RedisStreamsBroker(client=r, group_id="email-service"),
         source="email-service",
-        idempotency_store=idempotency,
-        strict=True,  # Enforces best practices
+        idempotency_store=RedisIdempotencyStore(client=r),
+        strict=True,
     )
-    
     app.add_handler(send_welcome_email)
-    
-    await app.run()  # Start consuming
 
-if __name__ == "__main__":
-    import asyncio
-    asyncio.run(main())
+    await app.run()  # consume until cancelled
+
+
+asyncio.run(main())
 ```
 
-### Publishing Events
+### Publishing events
 
 ```python
-async def register_user(user_data):
-    # Your business logic
-    user = await db.create_user(user_data)
-    
-    # Publish event
-    event = UserRegisteredEvent(
-        data=UserRegisteredEvent.Data(
-            user_id=user.id,
-            email=user.email,
-            name=user.name,
-        )
-    )
-    
-    await app.publish(event, key=f"user-{user.id}")
+event = UserRegisteredEvent(
+    data=UserRegisteredEvent.Data(user_id=user.id, email=user.email, name=user.name)
+)
+await app.publish(event, key=f"user-{user.id}")
 ```
 
-That's it! You now have:
-- ✅ Deduplicated processing (at-least-once delivery + idempotency)
-- ✅ Automatic retry with exponential backoff
-- ✅ Poison message detection
-- ✅ Structured DLQ for failures
+### Using RabbitMQ instead
+
+Only the broker changes:
+
+```python
+from evora.brokers.rabbitmq import RabbitMQBroker
+
+broker = RabbitMQBroker(url="amqp://user:password@localhost:5672/")
+```
+
+See [docs/RABBITMQ_BROKER.md](docs/RABBITMQ_BROKER.md).
 
 ---
 
-## 💎 What Evora Offers
+## 💎 Core Concepts
 
-### 1. Strict Reliability Enforcement
+### Strict mode
 
-**Problem:** Developers often forget critical reliability patterns.
-
-**Solution:** Evora makes them mandatory.
+In strict mode (the default) `app.add_handler()` raises `ValueError` if a handler has no
+`idempotency=IdempotencyPolicy(...)`, or if its event class has no integer `__version__`:
 
 ```python
-# ❌ This won't compile in strict mode
-@subscribe(MyEvent)  # Missing idempotency policy!
-async def handler(event, ctx):
-    pass
+@subscribe(MyEvent)                      # no idempotency policy
+async def handler(event, ctx): ...
 
-# ✅ This is required
-@subscribe(MyEvent, idempotency=IdempotencyPolicy(...))
-async def handler(event, ctx):
-    pass
+app.add_handler(handler)                 # ValueError
 ```
 
-**Result:** No production incidents from forgotten patterns.
-
----
-
-### 2. Intelligent Error Classification
-
-**Problem:** Most systems treat all errors the same.
-
-**Solution:** Explicit error types drive different behaviors.
+### Error classification
 
 ```python
-from evora.errors import RetryableError, FatalError, ContractError
+from evora.errors import ContractError, FatalError, RetryableError
 
-@subscribe(OrderEvent, idempotency=IdempotencyPolicy(...))
+@subscribe(OrderEvent, idempotency=IdempotencyPolicy())
 async def process_order(event: OrderEvent, ctx):
     try:
         await payment_service.charge(event.data.order_id)
-    
     except PaymentTimeoutError:
-        # Transient → Retry with exponential backoff
-        raise RetryableError("Payment service timeout")
-    
+        raise RetryableError("payment service timeout")   # retried with backoff
     except InvalidCardError:
-        # Business rule violation → DLQ immediately, no retry
-        raise FatalError("Invalid payment method")
-    
+        raise FatalError("invalid payment method")        # DLQ immediately
     except MalformedEventError:
-        # Bad schema → DLQ, alert developers
-        raise ContractError("Invalid event structure")
+        raise ContractError("invalid event structure")    # DLQ immediately
 ```
 
-**Result:** 
-- Transient failures retry automatically
-- Permanent failures go to DLQ immediately
-- No wasted retries on unretryable errors
+An unclassified exception is treated as retryable.
 
----
+### Retries
 
-### 3. Durable Retry Queues
+A `RetryableError` (or unknown exception) is retried while attempts remain
+(`max_attempts` on `@subscribe`, default 5). The retry is scheduled **in the broker**, so it
+survives a restart. The delay is exponential and configured on the broker
+(`base_delay_ms=500`, `max_delay_ms=30_000` by default):
 
-**Problem:** In-memory retries are lost on crash.
+| Broker | How a retry is stored |
+|---|---|
+| Redis Streams | ZSET delay queue; a background scheduler re-adds due messages to the stream |
+| RabbitMQ | per-attempt queue `<channel>.retry.<n>` with a TTL, dead-lettered back to the main queue |
 
-**Solution:** Redis ZSET-based delay queue.
+When attempts run out (or the error is fatal or a contract error) the message goes to the DLQ.
 
-```
-Normal Processing:
-  XREADGROUP → Handler → Success → XACK
+### Idempotency and delivery guarantees
 
-Retryable Failure:
-  XREADGROUP → Handler → RetryableError
-    ↓
-  schedule_retry():
-    • Compute backoff: 1s, 2s, 4s, 8s...
-    • ZADD retry queue (scored by due time)
-    • XACK original message
-    ↓
-  Background Scheduler:
-    • Every 500ms: ZRANGEBYSCORE (find due)
-    • XADD back to stream (attempt + 1)
-    • ZREM from retry queue
-```
+Events are deduplicated by event id through an **idempotency store**:
 
-**Result:** 
-- Retries survive crashes
-- Exponential backoff (500ms → 30s)
-- No blocking the main consumer loop
+| Store | Durable | Multi-process | Use for |
+|---|:--:|:--:|---|
+| `RedisIdempotencyStore` | yes | yes (and multi-host) | production |
+| `SQLiteIdempotencyStore` | yes | same host | single-host services without Redis |
+| `InMemoryIdempotencyStore` | no | no | tests |
 
----
-
-### 4. Poison Message Detection
-
-**Problem:** Crashed consumers leave messages stuck in PEL forever.
-
-**Solution:** Automatic detection and recovery.
-
-```
-Background Poison Checker (every 10s):
-  
-  1. Scan XPENDING for idle messages
-  2. For each idle message:
-     
-     if idle_time > 60s AND delivery_count < 10:
-       → XCLAIM (reclaim to active consumer)
-     
-     elif delivery_count >= 10:
-       → Route to DLQ with metadata:
-          • reason: "poison_message"
-          • delivery_count: 10
-          • idle_ms: 65000
-          • original_channel: "orders.events"
-          • original_msg_id: "1234567890-0"
-       → XACK (clear from PEL)
-```
-
-**Result:**
-- Consumer crashes don't block processing
-- Messages can't get stuck forever
-- Self-healing consumer groups
-- Full forensics in DLQ
-
----
-
-### 5. Guaranteed Idempotency
-
-**Problem:** Duplicate processing causes data corruption.
-
-**Solution:** Built-in deduplication by event ID.
-
-```python
-@subscribe(
-    PaymentEvent,
-    idempotency=IdempotencyPolicy(
-        mode="event_id",      # Dedupe by event.id
-        ttl_seconds=86400,    # 24 hours
-    ),
-)
-async def charge_customer(event: PaymentEvent, ctx):
-    # Duplicate deliveries of the same event ID are skipped (within the TTL)
-    # Even if:
-    # - Message is redelivered
-    # - Consumer crashes and restarts
-    # - Multiple consumers process same partition
-    await payment_gateway.charge(event.data.amount)
-```
-
-**Storage:**
-```
-Redis SET:
-  Key: evora:idempotency:{handler}:{event_id}
-  Value: "processed"
-  TTL: 86400 seconds
-```
-
-**Result:** Duplicate deliveries are skipped, giving *effectively-once* processing.
+You can also write your own (two async methods). See
+[docs/IDEMPOTENCY_STORES.md](docs/IDEMPOTENCY_STORES.md).
 
 > **Be precise about "exactly-once".** No broker gives true exactly-once delivery. Evora provides
-> at-least-once delivery plus deduplication by event ID. Two gaps remain, so design handlers
+> **at-least-once delivery plus deduplication** by event id. Two gaps remain, so design handlers
 > accordingly:
 > - The event is marked as seen **after** the handler succeeds. A crash between the side effect
->   and the mark causes the handler to run again, so side effects such as payments should also
->   be idempotent downstream (for example, pass the event ID as an idempotency key to the
->   payment provider).
+>   and the mark makes the handler run again. Side effects such as payments should also be
+>   idempotent downstream (for example, pass the event id as an idempotency key to the payment
+>   provider).
 > - Deduplication lasts for `ttl_seconds`. A duplicate arriving later is processed again.
 
----
+### Dead letter queue
 
-### 6. Structured Dead Letter Queue
+Failed messages are published to `<channel>.dlq`:
 
-**Problem:** Failed messages disappear with no context.
+- **Redis Streams:** a stream. Handler failures publish the envelope with the error details in its
+  `meta`. Entries the broker itself dead-letters are written with `v` (original bytes),
+  `reason` (`poison_max_attempts_exceeded` or `broker_handler_exception`) and `attempt`.
+- **RabbitMQ:** a durable queue. For Evora envelopes, the error details are in the envelope's `meta`;
+  with a custom codec the original bytes are kept and details are in headers (`x-error-type`, ...).
 
-**Solution:** DLQ with full forensics.
+Messages stay in the DLQ until you replay or purge them. Evora does not replay them automatically.
 
-```json
-{
-  "v": "<original event bytes>",
-  "reason": "poison_message",
-  "delivery_count": "10",
-  "idle_ms": "65000",
-  "original_channel": "users.events",
-  "original_msg_id": "1234567890-0",
-  "error_type": "RetryableError",
-  "failed_handler": "email_service.send_welcome_email",
-  "timestamp": "2026-03-01T10:30:00Z"
-}
-```
+### Poison message detection (Redis Streams)
 
-**Result:** 
-- Full debugging context
-- Easy to replay after fixes
-- Operational visibility
+If a consumer crashes mid-message, the message stays pending. The Redis broker reclaims messages
+idle for more than `poison_idle_ms` (default 60 s) and routes them to the DLQ after
+`poison_max_deliveries` (default 10) failed deliveries, so a message that keeps crashing consumers
+cannot block the stream. On RabbitMQ, unacknowledged messages are returned to the queue when the
+consumer connection closes.
 
----
-
-### 7. Consumer Group Coordination
-
-**Problem:** Manual offset management is error-prone.
-
-**Solution:** Redis Streams consumer groups.
-
-```python
-# Service A
-broker = RedisStreamsBroker(
-    client=r,
-    group_id="email-service",  # Consumer group
-)
-
-# Service B
-broker = RedisStreamsBroker(
-    client=r,
-    group_id="analytics-service",  # Different group
-)
-
-# Both receive same events independently
-```
-
-**Result:**
-- Multiple services can subscribe to same events
-- Horizontal scaling (add more consumers)
-- Automatic load balancing
-- PEL-based crash recovery
-
----
-
-### 8. Typed Event Contracts
-
-**Problem:** Runtime schema mismatches cause crashes.
-
-**Solution:** Pydantic-based validation + versioning.
+### Typed event contracts
 
 ```python
 class UserEvent(Event):
-    __version__ = 2  # Explicit version required
-    
-    class Data(BaseModel):  # Inner Data class defines schema
+    __version__ = 2                      # explicit version required
+
+    class Data(BaseModel):               # the inner Data class defines the schema
         user_id: int
         email: str
-        name: str | None = None  # Made optional in v2
-    
-    data: Data  # Field using the inner Data class
+        name: str | None = None          # made optional in v2
+
+    data: Data
 ```
 
-**Result:**
-- Schema validation at decode time
-- Contract errors go to DLQ (not retried)
-- Version enforcement (strict mode)
-- Ready for schema evolution governance
+Messages that fail validation are contract failures and go to the DLQ without retries.
+
+### Consuming messages Evora did not write (codecs)
+
+A `Codec` lets an `App` read other message formats, so you can put Evora in front of an existing
+system without changing its producers. Combined with the RabbitMQ topology options
+(`exchange_type`, `bindings`) it can also consume from an existing topic exchange.
+See [docs/CODECS.md](docs/CODECS.md).
+
+### Schema governance CLI
+
+```bash
+# Export a baseline (commit it, or produce it in CI)
+evora schema export myapp/events.py:UserCreated -o baselines/user_created.json
+
+# Fail the build on breaking changes
+evora schema check baselines/user_created.json myapp/events.py:UserCreated
+```
+
+- **Non-breaking:** optional fields added, fields made optional, enum values added
+- **Breaking:** fields removed, fields made required, type changes, enum values removed
+- Also enforces `__version__` bumps and a stable `event_type()`
+- Text and JSON output (`--format json`) for CI
+
+Events need the nested `Data` pattern shown above. See
+[docs/SCHEMA_GOVERNANCE.md](docs/SCHEMA_GOVERNANCE.md) for the full reference.
 
 ---
 
-### 9. Schema Governance CLI
+## 🔌 Brokers
 
-**Problem:** Breaking schema changes reach production undetected.
+| | Redis Streams | RabbitMQ | Memory |
+|---|---|---|---|
+| Install | included | `evora[rabbitmq]` | included |
+| Messages persisted | depends on Redis persistence (AOF/RDB) | durable queues + persistent messages | no |
+| Durable retries | ZSET delay queue | TTL retry queues | not implemented |
+| Crash recovery | pending list reclaim + poison detection | unacked messages return to the queue | n/a |
+| Existing topic exchange | n/a | yes (`bindings`, `exchange_type`) | n/a |
+| Use for | production | production | unit tests, demos |
 
-**Solution:** Built-in CLI for compatibility checking.
-
-```bash
-# Check compatibility before deployment
-evora schema check baselines/user_event.json myapp/events.py:UserCreated
-
-# Export baseline for CI/CD
-evora schema export myapp/events.py:UserCreated -o user_event_baseline.json
-```
-
-**Compatibility Rules:**
-- ✅ **Non-breaking**: Optional fields added, fields made optional, enum values added
-- ❌ **Breaking**: Fields removed, fields made required, type changes, enum values removed
-
-**CI/CD Integration:**
-```yaml
-# .github/workflows/schema-check.yml
-- name: Check schema compatibility
-  run: |
-    evora schema check baselines/user_event.json myapp/events.py:UserCreated
-    evora schema check baselines/order_event.json myapp/events.py:OrderPlaced
-```
-
-**Output (text):**
-```
-❌ BREAKING CHANGES DETECTED
-
-  - email removed
-  - user_id: type changed integer → string
-
-Compatibility: NOT BACKWARD COMPATIBLE
-```
-
-**Output (JSON for CI):**
-```bash
-evora schema check old.json new.py:Event --format json
-# → {"ok": false, "breaking_changes": [...], "non_breaking_changes": [...]}
-```
-
-**Result:**
-- No manual schema review needed
-- Breaking changes blocked in CI
-- Version bump enforcement (`__version__` must increase)
-- Event type stability checks
-
-👉 **See [docs/SCHEMA_GOVERNANCE.md](docs/SCHEMA_GOVERNANCE.md) for complete CLI reference**
-
----
-
-## 🏗️ Architecture
-
-### Message Flow
-
-```
-┌─────────────────────────────────────────────────────────────┐
-│                      Publisher                              │
-└───────────────────────────┬─────────────────────────────────┘
-                            │
-                            ▼
-                    ┌───────────────┐
-                    │ XADD stream   │
-                    └───────┬───────┘
-                            │
-                            ▼
-┌────────────────────────────────────────────────────────────┐
-│                    Consumer Group                          │
-│                                                            │
-│  ┌────────────────────────────────────────────────────┐    │
-│  │           Main Consumer Loop                       │    │
-│  │  • XREADGROUP                                      │    │
-│  │  • Decode envelope                                 │    │
-│  │  • Check idempotency                               │    │
-│  │  • Execute handler                                 │    │
-│  │  • XACK on success                                 │    │
-│  └────────────────────────────────────────────────────┘    │
-│                                                            │
-│  ┌────────────────────────────────────────────────────┐    │
-│  │          Retry Scheduler (background)              │    │
-│  │  • Poll ZSET every 500ms                           │    │
-│  │  • XADD due retries back to stream                 │    │
-│  │  • ZREM from retry queue                           │    │
-│  └────────────────────────────────────────────────────┘    │
-│                                                            │
-│  ┌────────────────────────────────────────────────────┐    │
-│  │          Poison Checker (background)               │    │
-│  │  • Scan XPENDING every 10s                         │    │
-│  │  • XCLAIM idle messages (< max deliveries)         │    │
-│  │  • DLQ poison messages (>= max deliveries)         │    │
-│  └────────────────────────────────────────────────────┘    │
-└────────────────────────────────────────────────────────────┘
-                            │
-                    ┌───────┴────────┐
-                    │                │
-                    ▼                ▼
-              ┌──────────┐    ┌───────────┐
-              │   XACK   │    │    DLQ    │
-              └──────────┘    └───────────┘
-```
-
-### Three-Layer Design
-
-1. **Application Layer** (`evora/app.py`)
-   - Event decoding/validation
-   - Handler dispatch
-   - Error classification
-   - Idempotency gate
-   - Telemetry hooks
-
-2. **Broker Layer** (`evora/brokers/`)
-   - Message transport (Redis Streams, Kafka, etc.)
-   - Durable retry scheduling
-   - Poison message detection
-   - Consumer group coordination
-
-3. **Storage Layer**
-   - Idempotency store (Redis)
-   - Retry queue (Redis ZSET)
-   - DLQ (Redis Stream)
-   - PEL (Redis Streams native)
+- The **memory broker has no retry support**; a retryable error will not be retried. Use it for
+  handler tests that do not exercise retries.
+- Idempotency is stored separately (Redis, SQLite or memory), whichever broker you use.
 
 ---
 
 ## 📊 Reliability Guarantees
 
-| Property | Mechanism | Crash-Safe? |
-|----------|-----------|-------------|
-| **At-least-once delivery** | Consumer groups + XACK | ✅ |
-| **Effectively-once processing** (dedupe by event ID, within TTL) | Idempotency store | ✅ (see caveats above) |
-| **Ordered processing** | Partition keys | ✅ |
-| **Durable retry** | ZSET delay queue | ✅ |
-| **Exponential backoff** | Computed delay | ✅ |
-| **Retry exhaustion** | Max attempts → DLQ | ✅ |
-| **Poison detection** | XPENDING scan | ✅ |
-| **Delivery limits** | Redis PEL tracking | ✅ |
-| **Consumer coordination** | Consumer groups | ✅ |
-| **Crash recovery** | Automatic (PEL + poison checker) | ✅ |
-
----
-
-## 🎯 Use Cases
-
-### 1. Microservices Communication
-```python
-# Order Service → Payment Service → Fulfillment Service
-# Each service subscribes to relevant events
-# Automatic retry on transient failures
-# DLQ for permanent failures
-```
-
-### 2. Event Sourcing
-```python
-# Append-only event log
-# Multiple projections (read models)
-# Idempotent replay
-# Version-safe schema evolution
-```
-
-### 3. CQRS
-```python
-# Command side publishes events
-# Query side builds read models
-# Duplicate deliveries are skipped (effectively-once updates)
-# Crash-safe processing
-```
-
-### 4. Saga Orchestration
-```python
-# Multi-step distributed transactions
-# Each step is idempotent
-# Automatic retry on failures
-# Compensation via DLQ handlers
-```
-
-### 5. CDC (Change Data Capture)
-```python
-# Database changes → Events
-# Multiple downstream consumers
-# Guaranteed delivery
-# Order preservation per entity
-```
+| Property | How | Notes |
+|---|---|---|
+| At-least-once delivery | acknowledge after the handler finishes | redelivery on crash |
+| Effectively-once processing | idempotency store, keyed by event id | within the TTL, see caveats above |
+| Durable retry | broker-side delay (ZSET / TTL queues) | survives restarts |
+| Retry exhaustion → DLQ | `max_attempts` | |
+| Crash recovery | pending-list reclaim (Redis) / redelivery (RabbitMQ) | |
+| Ordering | ordered by id within a Redis stream | **not** preserved across retries or with several consumers |
 
 ---
 
 ## 🔧 Configuration Reference
 
-### Broker Configuration
+### Redis Streams broker
 
 ```python
 broker = RedisStreamsBroker(
     client=redis_client,
-    group_id="my-service",              # Consumer group name
-    consumer_name=None,                 # Auto: hostname-pid
-    
-    # Consumption
+    group_id="my-service",              # consumer group name
+    consumer_name=None,                 # auto-generated if None
+
     block_ms=2000,                      # XREADGROUP block time
-    batch_size=50,                      # Messages per poll
-    mkstream=True,                      # Auto-create streams
-    
-    # Retry (app-level)
-    base_delay_ms=500,                  # Initial retry delay
-    max_delay_ms=30_000,                # Max delay (exponential cap)
-    retry_zset_suffix=".retry.z",      # ZSET key suffix
-    
-    # Poison detection (broker-level)
-    poison_idle_ms=60_000,              # 60s idle → reclaim
-    poison_max_deliveries=10,           # 10 deliveries → DLQ
-    poison_check_interval_s=10.0,       # Check PEL every 10s
-    
-    # DLQ
-    dlq_suffix=".dlq",                  # DLQ stream suffix
+    batch_size=50,                      # messages per poll
+    mkstream=True,                      # create the stream if missing
+
+    base_delay_ms=500,                  # retry backoff base
+    max_delay_ms=30_000,                # retry backoff cap
+    retry_zset_suffix=".retry.z",
+
+    poison_idle_ms=60_000,              # idle this long => reclaim
+    poison_max_deliveries=10,           # this many deliveries => DLQ
+
+    dlq_suffix=".dlq",
 )
 ```
 
-### App Configuration
+### RabbitMQ broker
+
+```python
+broker = RabbitMQBroker(
+    url="amqp://user:password@localhost:5672/",
+    exchange_name="evora",
+    prefetch=50,
+    base_delay_ms=500,
+    max_delay_ms=30_000,
+    # to consume from an existing exchange:
+    # exchange_type="topic", declare_exchange=False,
+    # bindings={"my.queue": ["orders.*.created"]},
+)
+```
+
+### App
 
 ```python
 app = App(
     broker=broker,
-    source="my-service",                # Service name
+    source="my-service",                # service name, stamped on published events
     idempotency_store=store,
-    strict=True,                        # Enforce best practices
-    dlq_suffix=".dlq",                  # Must match broker
-    telemetry=None,                     # Custom telemetry
+    strict=True,                        # enforce best practices
+    dlq_suffix=".dlq",                  # keep in sync with the broker
+    telemetry=None,                     # custom Telemetry implementation
+    codec=None,                         # custom Codec for non-Evora messages
 )
 ```
 
-### Handler Configuration
+### Handler
 
 ```python
 @subscribe(
     MyEvent,
-    channel=None,                       # Override event_type()
-    retry="exponential",                # Or "constant"
-    max_attempts=5,                     # Retry limit
-    dlq=True,                           # Enable DLQ routing
-    idempotency=IdempotencyPolicy(
-        mode="event_id",                # Dedupe strategy
-        ttl_seconds=86400,              # 24 hours
-    ),
+    channel=None,                       # defaults to MyEvent.event_type()
+    max_attempts=5,                     # attempts before the DLQ
+    dlq=True,
+    idempotency=IdempotencyPolicy(mode="event_id", ttl_seconds=86400),
 )
-async def my_handler(event, ctx):
-    pass
+async def my_handler(event: MyEvent, ctx): ...
 ```
+
+`ctx` exposes `ctx.envelope` (id, type, source, `meta`, ...), `ctx.message` (channel, headers,
+`attempt`) and `ctx.handler_name`.
 
 ---
 
-## 📈 Performance
+## 🔍 Observability
 
-### Throughput
-- **Single consumer:** 5,000-10,000 msgs/sec (handler dependent)
-- **Multi-consumer:** Linear scaling with consumer count
-- **Bottleneck:** Handler execution time
+**Telemetry hooks** are called for consume, retry and publish. Built-in implementations:
+`SimpleMetricsTelemetry` (in-process counters such as `consume.success` and `retry.scheduled`) and
+OpenTelemetry (`pip install "evora[otel]"`) with spans per message and these metrics:
 
-### Latency
-- **Normal path:** 1-5ms (XREADGROUP → handler → XACK)
-- **Retry path:** Configured delay (500ms, 1s, 2s, 4s...)
-- **Poison detection:** 10s interval + idle threshold
+- `evora_consume_total` (with an `outcome` attribute)
+- `evora_retry_total`
+- `evora_publish_total`
+- `evora_handler_duration_seconds`
 
-### Resource Usage
-- **Redis memory:** ~1KB per pending message
-- **ZSET entries:** 1 per scheduled retry
-- **Idempotency keys:** TTL-based cleanup
-
----
-
-## 🔍 Monitoring & Observability
-
-### Key Metrics to Track
-
-```python
-# Processing
-evora.consume.success          # Successful processing
-evora.consume.retry            # App-level retries
-evora.consume.dlq              # DLQ routing
-evora.consume.duration         # Handler latency
-
-# Poison detection
-evora.poison.reclaimed         # XCLAIM operations
-evora.poison.dlq               # Poison → DLQ
-
-# Health
-evora.pel.depth{stream}        # PEL size per stream
-evora.dlq.depth{stream}        # DLQ size per stream
-evora.retry.scheduled          # Retry queue additions
-```
-
-### Redis Commands
+**Queue depth and DLQ size are not exported by Evora.** Watch them on the broker:
 
 ```bash
-# Stream health
-redis-cli XLEN users.events
-redis-cli XINFO GROUPS users.events
-
-# PEL inspection
-redis-cli XPENDING users.events my-service
-redis-cli XPENDING users.events my-service - + 100
-
-# DLQ inspection
+# Redis Streams
 redis-cli XLEN users.events.dlq
-redis-cli XRANGE users.events.dlq - + COUNT 10
-
-# Retry queue
+redis-cli XPENDING users.events my-service
 redis-cli ZCARD users.events.retry.z
-redis-cli ZRANGE users.events.retry.z 0 -1 WITHSCORES
+
+# RabbitMQ
+rabbitmqctl list_queues name messages consumers
 ```
 
 ---
 
 ## 🧪 Testing
 
-### Unit Tests
+### Unit tests (no services)
 
 ```python
+from evora.app import App
 from evora.brokers.memory import MemoryBroker
+from evora.idempotency.memory_store import InMemoryIdempotencyStore
 
-async def test_my_handler():
-    # Use in-memory broker for fast tests
-    broker = MemoryBroker()
-    app = App(broker=broker, ...)
-    
-    event = MyEvent(...)
-    await app.publish(event)
-    
-    # Assert handler effects
+app = App(
+    broker=MemoryBroker(),
+    source="test",
+    idempotency_store=InMemoryIdempotencyStore(),
+)
+app.add_handler(my_handler)
 ```
 
-### Integration Tests
+Remember that the memory broker does not retry.
 
-```python
-# Use real Redis, test full flow
-broker = RedisStreamsBroker(...)
-app = App(broker=broker, ...)
+### Integration tests
 
-await app.publish(event)
-await asyncio.sleep(0.5)  # Allow processing
-
-# Assert side effects (DB, external APIs)
-```
-
-### Chaos Tests
+The test suite includes integration tests for Redis Streams and RabbitMQ. They skip themselves
+when the service is unreachable:
 
 ```bash
-# Kill consumer mid-processing
-python my_consumer.py &
-kill -9 $!
-
-# Verify:
-# - Message enters PEL
-# - Poison checker reclaims after 60s
-# - Message reprocessed by new consumer
+docker run -d -p 6379:6379 redis:7
+docker run -d -p 5672:5672 rabbitmq:3
+pip install -e ".[dev,otel]"
+pytest
+# custom RabbitMQ location:  RABBITMQ_URL=amqp://user:pass@host:5672/ pytest
 ```
+
+The RabbitMQ tests include failure injection (a consumer killed mid-message, a retry scheduled
+and the consumer lost).
 
 ---
 
-## 🚀 Getting Started
+## 📚 Examples and Documentation
 
-### 1. Run Examples
+**Examples:** [examples/](examples/): in-memory, Redis with idempotency, and a poison-message demo.
 
-```bash
-# Start Redis
-docker run -d -p 6379:6379 redis:7-alpine
-
-# Run basic example
-python examples/memory_ex.py
-
-# Run Redis example with poison detection
-python examples/redis_poison_demo.py --consumer
-```
- 
-### 2. Build Your Service
-
-```bash
-# 1. Define events (evora/events.py)
-# 2. Define handlers (evora/handlers.py)
-# 3. Setup app (evora/main.py)
-# 4. Deploy with monitoring
-```
+**Reference:**
+- [docs/QUICK_REFERENCE.md](docs/QUICK_REFERENCE.md): API cheat sheet
+- [docs/REDIS_STREAMS_API.md](docs/REDIS_STREAMS_API.md): Redis Streams broker
+- [docs/RABBITMQ_BROKER.md](docs/RABBITMQ_BROKER.md): RabbitMQ broker, retries, topic exchanges
+- [docs/CODECS.md](docs/CODECS.md): reading messages Evora did not write
+- [docs/IDEMPOTENCY_STORES.md](docs/IDEMPOTENCY_STORES.md): Redis, SQLite, in-memory, custom
+- [docs/SCHEMA_GOVERNANCE.md](docs/SCHEMA_GOVERNANCE.md): schema CLI and CI usage
+- [docs/POISON_MESSAGE_HANDLING.md](docs/POISON_MESSAGE_HANDLING.md): poison detection internals
+- [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md): common problems
+- [docs/COMPARISON.md](docs/COMPARISON.md): Evora vs FastStream vs Celery
 
 ---
 
-## 🎓 Philosophy
+## ⚠️ Known Limitations
 
-### 1. Fail-Fast Configuration
-> "If you can forget it, it should be required."
-
-Evora enforces critical patterns at compile time, not runtime.
-
-### 2. Explicit Over Implicit
-> "Retryable errors look different from fatal errors."
-
-Error classification is part of your code, not buried in config.
-
-### 3. Crash-Safe By Default
-> "If a process dies, work continues."
-
-Durable retry queues and poison detection are built-in, not add-ons.
-
-### 4. Observability First
-> "You can't fix what you can't see."
-
-Structured DLQ, telemetry hooks, and full message forensics.
-
-### 5. Progressive Complexity
-> "Start simple, scale when needed."
-
-In-memory broker for tests, Redis for production, Kafka when you outgrow Redis.
-
----
-
-## 📚 Documentation
-
-**Essential Docs:**
-- **[README.md](README.md)** (you are here) - Overview, quick start, and core concepts
-- **[CHANGELOG.md](CHANGELOG.md)** - Version history and what's new
-- **[CONTRIBUTING.md](CONTRIBUTING.md)** - How to contribute
-- **[LICENSE](LICENSE)** - MIT License
-
-**Reference Docs:**
-- **[docs/QUICK_REFERENCE.md](docs/QUICK_REFERENCE.md)** - API cheat sheet
-- **[docs/REDIS_STREAMS_API.md](docs/REDIS_STREAMS_API.md)** - Complete API reference
-- **[docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md)** - Common issues and solutions
-- **[docs/SCHEMA_GOVERNANCE.md](docs/SCHEMA_GOVERNANCE.md)** - Schema evolution and compatibility checking
-
-**Deep Dives:**
-- **[docs/POISON_MESSAGE_HANDLING.md](docs/POISON_MESSAGE_HANDLING.md)** - Poison detection internals
-
-**Examples:**
-- **[examples/](examples/)** - Working code examples with README
+- Alpha software with limited production mileage.
+- Python only. Other languages would have to produce Evora envelopes (or use a codec).
+- Brokers: Redis Streams and RabbitMQ only (no Kafka, SQS or NATS yet).
+- Handlers are async. Sync code (for example a blocking ORM) needs to be run in a thread by the
+  handler.
+- Publishing from synchronous code needs an event loop; there is no sync publish helper yet.
+- No built-in DLQ replay tool and no built-in scheduler.
+- Performance has not been benchmarked, so this README makes no throughput claims.
 
 ---
 
 ## 🔮 Roadmap
 
-### ✅ Completed (v0.1.0 - v0.2.0)
-- Strict mode enforcement
-- Error classification
-- Durable retry (ZSET)
-- Idempotency (Redis)
-- Poison message detection
-- Consumer groups
-- Structured DLQ
-- Schema governance CLI
-- Breaking change detection
-- Compatibility checks
+**Done**
+- v0.1 to v0.2: strict mode, error classification, Redis Streams broker, durable retries,
+  poison detection, idempotency, structured DLQ, schema governance CLI
+- v0.3: RabbitMQ broker, in-memory and SQLite idempotency stores, failure-injection tests
+- v0.4: pluggable codec, RabbitMQ topic exchange and bindings
 
-### 🚧 In Progress (v0.3.0)
-- Rabbit broker implementation
-- OpenTelemetry integration
-- Prometheus metrics
-- Structured logging
+**Planned (v0.5)**
+- Sync handlers and a sync publish helper
+- Configurable retry delays and DLQ length cap
+- Lease-first idempotency mode
+- DLQ replay helper
+- OpenTelemetry tracing, Prometheus metrics, structured logging
 
-### 📋 Planned (v0.4.0+)
-- Outbox pattern
-- Kafka broker implementation
-- Admin CLI tools
-- Performance benchmarks
-- Message replay utilities
+**Later:** outbox pattern, Kafka broker, admin CLI, benchmarks. See [CHANGELOG.md](CHANGELOG.md).
 
 ---
 
 ## 🤝 Contributing
 
-We welcome contributions! See [CONTRIBUTING.md](CONTRIBUTING.md) for guidelines.
-
-### Quick Start for Contributors
+Contributions are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ```bash
-# Clone and setup
 git clone https://github.com/tase-nikol/evora.git
 cd evora
-python -m venv venv
-source venv/bin/activate
-pip install -e ".[dev]"
+python -m venv venv && source venv/bin/activate
+pip install -e ".[dev,otel]"
 
-# Run tests
-pytest
-
-# Run linting
-ruff check evora/
+ruff check .          # lint (CI)
+mypy evora            # strict type check (CI)
+pytest                # tests
 ```
 
 ---
 
 ## 📄 License
 
-Evora is released under the [MIT License](LICENSE). See LICENSE file for details.
+Evora is released under the [MIT License](LICENSE).
 
---- 
 ## 🙏 Acknowledgments
 
-Inspired by:
-- **AWS SQS** - Visibility timeout, DLQ patterns
-- **Kafka** - Consumer groups, offset management
-- **Celery** - Task retry logic
-- **Temporal** - Durable execution
-- **Redis Streams** - PEL, consumer groups
-
-But **simpler than all of them** while maintaining production reliability.
+Inspired by AWS SQS (visibility timeout, DLQ patterns), Kafka (consumer groups), Celery (task
+retries), Temporal (durable execution) and Redis Streams (pending list, consumer groups).
 
 ---
 
 ## 🎯 Status
 
-**Current Version:** 0.2.0 (Alpha)  
-**Production Status:** Redis backend production-ready  
-**Next Milestone:** Rabbit Broker (v0.3.0)
-
----
-
-**Evora: Event processing that doesn't fail silently.**
-
-Stop treating events like fire-and-forget. Start treating them like financial transactions.
+**Version:** 0.4.0 (Alpha)
+**Brokers:** Redis Streams, RabbitMQ (and an in-memory broker for tests)
+**Next:** v0.5 (see the roadmap)

@@ -87,18 +87,39 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-### Planned for v0.4.0
+### Planned for v0.5.0
+- Sync handlers (run in a worker thread) and a sync publish helper
+- Configurable retry delay list and DLQ maximum length
+- Lease-first idempotency mode (acquire before processing, release on failure)
+- DLQ replay helper that resets the attempt counter
 - OpenTelemetry tracing integration
 - Prometheus metrics export
 - Structured logging with correlation IDs
 
-### Planned for v0.4.0+
+### Planned for later
 - Outbox pattern for transactional publishing
 - Kafka broker implementation
 - Admin CLI tools
 - Message replay utilities
 - Performance benchmarking suite
 - Enhanced monitoring dashboards
+
+## [0.4.0] - 2026-12-11
+
+### Added
+- **Pluggable codec** (`evora.codec.Codec`, `App(codec=...)`): consume messages that are not Evora
+  envelopes. With a custom codec the DLQ keeps the original bytes (error details in headers), so
+  messages can be replayed through the same codec
+- **RabbitMQ topology options**: `exchange_type`, `declare_exchange` and `bindings`, so Evora can
+  consume from an existing (e.g. topic) exchange. In that mode retries and DLQ messages are
+  dead-lettered straight to their queue and never touch the shared exchange
+- Docs: `CODECS.md`, "Using an Existing Topic Exchange"
+
+### Fixed
+- `RabbitMQBroker` closes its connection if exchange setup fails
+
+> Defaults are unchanged: the direct-exchange topology and Evora envelope format behave as in 0.3.x,
+> so existing queues keep working.
 
 ## [0.3.0] - 2026-12-11
 
@@ -110,7 +131,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Redis-free idempotency**: `InMemoryIdempotencyStore` and durable `SQLiteIdempotencyStore`
 - Failure-injection tests for RabbitMQ (consumer crash mid-message, durable retry after consumer loss)
 - RabbitMQ service container in CI
-- Docs: RabbitMQ broker, idempotency stores, comparison with FastStream and Celery
+- Docs: RabbitMQ broker, idempotency stores, comparison with FastStream and Celery; README, QUICK_REFERENCE, POISON_MESSAGE_HANDLING, REDIS_STREAMS_API, TROUBLESHOOTING, CONTRIBUTING and examples README corrected against the code (DLQ fields, idempotency key prefix `evora:idem`, no background poison checker, removed unmeasured performance numbers)
 
 ### Changed
 - README and docstrings no longer claim "exactly-once"; Evora provides at-least-once delivery
@@ -122,7 +143,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
-[Unreleased]: https://github.com/tase-nikol/evora/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/tase-nikol/evora/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/tase-nikol/evora/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/tase-nikol/evora/compare/v0.2.2...v0.3.0
 [0.2.0]: https://github.com/tase-nikol/evora/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/your-org/evora/releases/tag/v0.1.0

@@ -6,6 +6,7 @@ from typing import Awaitable, Callable, Optional, Type
 from evora.observability.telemetry import NoopTelemetry, Telemetry
 
 from .brokers.base import BaseBroker, Message
+from .codec import Codec, EvoraCodec
 from .core import Envelope, Event, Registry
 from .errors import ContractError, FatalError, RetryableError
 from .idempotency import IdempotencyPolicy, IdempotencyStore
@@ -73,8 +74,12 @@ class App:
         telemetry: Telemetry | None = None,
         dlq_suffix: str = ".dlq",
         strict: bool = True,
+        codec: Codec | None = None,
     ) -> None:
         self.broker = broker
+        # Custom codec => messages may not be Evora envelopes; DLQ keeps the original bytes.
+        self._custom_codec = codec is not None
+        self.codec: Codec = codec or EvoraCodec()
         self.source = source
         self.dlq_suffix = dlq_suffix
         self.strict = strict
@@ -155,6 +160,22 @@ class App:
         error: Exception,
     ) -> None:
         dlq_channel = (handler.channel or handler.event_cls.event_type()) + self.dlq_suffix
+        if self._custom_codec:
+            # Keep the original bytes so the message can be replayed through the same codec;
+            # error details travel in headers.
+            await self.broker.publish(
+                dlq_channel,
+                value=msg.value,
+                key=msg.key,
+                headers={
+                    **msg.headers,
+                    "x-error-type": type(error).__name__,
+                    "x-error-message": str(error)[:500],
+                    "x-failed-handler": handler_name,
+                    "x-original-channel": msg.channel,
+                },
+            )
+            return
         envelope.meta = {
             **(envelope.meta or {}),
             "error_type": type(error).__name__,
@@ -188,7 +209,9 @@ class App:
     async def _handle_message(self, msg: Message) -> None:
         # Decode/validate envelope + event model
         try:
-            envelope, event = self.registry.decode(msg.value)
+            envelope, event = self.codec.decode(msg, self.registry)
+            if not envelope.id:
+                raise ContractError("codec returned an envelope without an id")
         except Exception:
             # Invalid payloads are contract failures — send to DLQ of the channel itself
             # (no specific handler yet). This is strict and operationally useful.

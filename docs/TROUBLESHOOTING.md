@@ -116,7 +116,7 @@ redis-cli XPENDING users.events my-service - + 10
 **Common Causes**:
 
 #### 1. Consumer crashed mid-processing
-**Automatic Fix**: Poison detector will reclaim after `poison_idle_ms` (default: 60s)
+**Automatic Fix**: A running consumer reclaims it (`XAUTOCLAIM`) once it has been idle for `poison_idle_ms` (default: 60s). There is no separate background checker; reclaim runs inside the consumer loop, so at least one consumer in the group must be running.
 
 **Manual Fix**:
 ```bash
@@ -125,7 +125,7 @@ redis-cli XCLAIM users.events my-service new-consumer 60000 <message-id>
 ```
 
 #### 2. Poison message (exceeded max deliveries)
-**Automatic Fix**: Routes to DLQ after `poison_max_deliveries` (default: 10)
+**Automatic Fix**: Routes to DLQ (reason `poison_max_attempts_exceeded`) when its stored attempt counter exceeds `poison_max_deliveries` (default: 10). Note that the counter only grows on retries, not on crash-reclaims, so a message that kills the consumer every time is not caught by this; see [Poison message handling](POISON_MESSAGE_HANDLING.md#known-limitation-crash-loops-are-not-counted).
 
 **Manual Fix**:
 ```bash
@@ -162,10 +162,10 @@ async def my_handler(event, ctx):
 **Diagnosis**:
 ```bash
 # Check idempotency store
-redis-cli KEYS "evora:idempotency:*"
+redis-cli KEYS "evora:idem:*"
 
 # Check specific event
-redis-cli GET "evora:idempotency:my_handler:<event-id>"
+redis-cli GET "evora:idem:my_handler:<event-id>"
 ```
 
 **Common Causes**:
@@ -228,7 +228,7 @@ redis-cli XLEN users.events.dlq
 redis-cli ZCARD users.events.retry.z
 
 # Check idempotency keys
-redis-cli KEYS "evora:idempotency:*" | wc -l
+redis-cli KEYS "evora:idem:*" | wc -l
 ```
 
 **Common Causes**:
@@ -311,19 +311,20 @@ raise FatalError("Database timeout")  # Goes to DLQ
 raise RetryableError("Database timeout")  # Will retry
 ```
 
-#### 3. Unhandled exception
+#### 3. Unclassified exception
+Unknown exceptions are treated as retryable, so they are retried too. Classify them explicitly when you want different behaviour:
 ```python
-# ❌ Unhandled exception crashes consumer
-async def handler(event, ctx):
-    result = await api.call()  # Might raise Exception
-    
-# ✅ Wrap and classify
 async def handler(event, ctx):
     try:
         result = await api.call()
+    except ApiRejected as e:
+        raise FatalError(f"API rejected: {e}") from e   # straight to DLQ
     except Exception as e:
         raise RetryableError(f"API failed: {e}") from e
 ```
+
+#### 4. Memory broker
+`MemoryBroker` has no `schedule_retry`, so nothing is retried there. Use Redis Streams or RabbitMQ.
 
 ---
 
@@ -438,6 +439,22 @@ await r.ping()
 
 ---
 
+## 🐇 RabbitMQ
+
+See [RABBITMQ_BROKER.md](RABBITMQ_BROKER.md) for the full topology. Common problems:
+
+| Symptom | Likely cause | Check |
+|---|---|---|
+| `PRECONDITION_FAILED ... inequivalent arg` at startup | A queue or exchange already exists with different arguments (e.g. you switched `exchange_type` or `bindings`) | Compare with `rabbitmqctl list_queues name arguments`; delete or rename the old queue |
+| Nothing consumed in topic mode | Queue not bound, or routing key does not match the binding pattern | RabbitMQ UI → Queues → Bindings |
+| Messages in `<channel>.dlq` | Retries exhausted or `FatalError`/`ContractError` | Read the DLQ message: error details are in the envelope `meta`; with a custom codec they are in the headers `x-error-type`, `x-error-message`, `x-failed-handler` |
+| First retry comes after 1 s, not 500 ms | RabbitMQ delays start at 1 s (1 s, 2 s, 4 s, ... up to 30 s); Redis starts at 500 ms | Expected difference |
+| Duplicates after a worker restart | Unacked messages are redelivered by RabbitMQ; idempotency should absorb them | Check the handler's idempotency store |
+
+Live RabbitMQ tests are skipped automatically if the broker is unreachable; set `RABBITMQ_URL` to point them at a specific instance.
+
+---
+
 ## 🔍 Debug Mode
 
 Enable debug logging:
@@ -533,10 +550,10 @@ redis-cli DEL users.events.dlq
 ### Reset Idempotency
 ```bash
 # Clear all idempotency keys (DANGEROUS!)
-redis-cli KEYS "evora:idempotency:*" | xargs redis-cli DEL
+redis-cli KEYS "evora:idem:*" | xargs redis-cli DEL
 
 # Clear specific handler
-redis-cli KEYS "evora:idempotency:my_handler:*" | xargs redis-cli DEL
+redis-cli KEYS "evora:idem:my_handler:*" | xargs redis-cli DEL
 ```
 
 ### Force Retry All
@@ -555,14 +572,14 @@ redis-cli DEL users.events.retry.z
 If you're still stuck:
 
 1. **Check logs**: Application and Redis logs
-2. **Search issues**: [GitHub Issues](https://github.com/your-org/evora/issues)
+2. **Search issues**: [GitHub Issues](https://github.com/tase-nikol/evora/issues)
 3. **Ask community**: GitHub Discussions
 4. **Report bug**: Open new issue with reproduction steps
 
 Include in bug reports:
 - Evora version
 - Python version
-- Redis version
+- Broker and version (Redis / RabbitMQ)
 - Configuration (sanitized)
 - Error logs
 - Steps to reproduce
