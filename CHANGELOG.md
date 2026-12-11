@@ -5,7 +5,75 @@ All notable changes to Evora will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [0.2.0] - 2026-03-04
+## [Unreleased]
+
+### Planned for v0.5.0
+- Sync handlers (run in a worker thread) and a sync publish helper
+- Configurable retry delay list and DLQ maximum length
+- Lease-first idempotency mode (acquire before processing, release on failure)
+- DLQ replay helper that resets the attempt counter
+- OpenTelemetry tracing integration
+- Prometheus metrics export
+- Structured logging with correlation IDs
+
+### Planned for later
+- Outbox pattern for transactional publishing
+- Kafka broker implementation
+- Admin CLI tools
+- Message replay utilities
+- Performance benchmarking suite
+- Enhanced monitoring dashboards
+
+## [0.4.0] - 2026-12-11
+
+### Added
+- **Pluggable codec** (`evora.codec.Codec`, `App(codec=...)`): consume messages that are not Evora
+  envelopes. With a custom codec the DLQ keeps the original bytes (error details in headers), so
+  messages can be replayed through the same codec
+- **RabbitMQ topology options**: `exchange_type`, `declare_exchange` and `bindings`, so Evora can
+  consume from an existing (e.g. topic) exchange. In that mode retries and DLQ messages are
+  dead-lettered straight to their queue and never touch the shared exchange
+- Docs: `CODECS.md`, "Using an Existing Topic Exchange"
+
+### Fixed
+- `RabbitMQBroker` closes its connection if exchange setup fails
+
+> Defaults are unchanged: the direct-exchange topology and Evora envelope format behave as in 0.3.x,
+> so existing queues keep working.
+
+## [0.3.0] - 2026-12-11
+
+### Added
+- **RabbitMQ Broker** (`evora.brokers.rabbitmq.RabbitMQBroker`, install with `pip install "evora[rabbitmq]"`)
+  - Direct exchange with a durable per-channel queue and `<channel>.dlq`
+  - Durable retry via per-attempt TTL queues with exponential backoff
+  - Rejected messages are dead-lettered to the DLQ instead of dropped
+- **Redis-free idempotency**: `InMemoryIdempotencyStore` and durable `SQLiteIdempotencyStore`
+- Failure-injection tests for RabbitMQ (consumer crash mid-message, durable retry after consumer loss)
+- RabbitMQ service container in CI
+- Docs: RabbitMQ broker, idempotency stores, comparison with FastStream and Celery; README, QUICK_REFERENCE, POISON_MESSAGE_HANDLING, REDIS_STREAMS_API, TROUBLESHOOTING, CONTRIBUTING and examples README corrected against the code (DLQ fields, idempotency key prefix `evora:idem`, no background poison checker, removed unmeasured performance numbers)
+
+### Changed
+- README and docstrings no longer claim "exactly-once"; Evora provides at-least-once delivery
+  with deduplication (effectively-once), with the caveats documented
+
+### Fixed
+- Type errors with newer `redis-py` typings (`mypy --strict` now passes on the latest release)
+- Flaky Redis integration test that published before the consumer group existed
+
+---
+
+## [0.2.2] - 2026-03-05
+
+### Changed
+- Maintenance release: CI workflows (lint, type check, tests with Redis), ruff formatting and mypy fixes, docs updates
+
+## [0.2.1] - 2026-03-03
+
+### Changed
+- Maintenance release: lint and type-check fixes, docs updates
+
+## [0.2.0] - 2026-03-03
 
 ### Added
 - **Schema Governance CLI**: Full schema extraction, compatibility checking, and breaking change detection
@@ -24,7 +92,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Schema compatibility edge cases with optional fields
 - Type compatibility checking for union types
 
-## [0.1.0] - 2026-02-28
+## [0.1.0] - 2026-03-02
 
 ### Added
 - **Core Runtime**: Production-grade event processing framework
@@ -85,66 +153,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Schema diff tests
 - Telemetry tests
 
-## [Unreleased]
-
-### Planned for v0.5.0
-- Sync handlers (run in a worker thread) and a sync publish helper
-- Configurable retry delay list and DLQ maximum length
-- Lease-first idempotency mode (acquire before processing, release on failure)
-- DLQ replay helper that resets the attempt counter
-- OpenTelemetry tracing integration
-- Prometheus metrics export
-- Structured logging with correlation IDs
-
-### Planned for later
-- Outbox pattern for transactional publishing
-- Kafka broker implementation
-- Admin CLI tools
-- Message replay utilities
-- Performance benchmarking suite
-- Enhanced monitoring dashboards
-
-## [0.4.0] - 2026-12-11
-
-### Added
-- **Pluggable codec** (`evora.codec.Codec`, `App(codec=...)`): consume messages that are not Evora
-  envelopes. With a custom codec the DLQ keeps the original bytes (error details in headers), so
-  messages can be replayed through the same codec
-- **RabbitMQ topology options**: `exchange_type`, `declare_exchange` and `bindings`, so Evora can
-  consume from an existing (e.g. topic) exchange. In that mode retries and DLQ messages are
-  dead-lettered straight to their queue and never touch the shared exchange
-- Docs: `CODECS.md`, "Using an Existing Topic Exchange"
-
-### Fixed
-- `RabbitMQBroker` closes its connection if exchange setup fails
-
-> Defaults are unchanged: the direct-exchange topology and Evora envelope format behave as in 0.3.x,
-> so existing queues keep working.
-
-## [0.3.0] - 2026-12-11
-
-### Added
-- **RabbitMQ Broker** (`evora.brokers.rabbitmq.RabbitMQBroker`, install with `pip install "evora[rabbitmq]"`)
-  - Direct exchange with a durable per-channel queue and `<channel>.dlq`
-  - Durable retry via per-attempt TTL queues with exponential backoff
-  - Rejected messages are dead-lettered to the DLQ instead of dropped
-- **Redis-free idempotency**: `InMemoryIdempotencyStore` and durable `SQLiteIdempotencyStore`
-- Failure-injection tests for RabbitMQ (consumer crash mid-message, durable retry after consumer loss)
-- RabbitMQ service container in CI
-- Docs: RabbitMQ broker, idempotency stores, comparison with FastStream and Celery; README, QUICK_REFERENCE, POISON_MESSAGE_HANDLING, REDIS_STREAMS_API, TROUBLESHOOTING, CONTRIBUTING and examples README corrected against the code (DLQ fields, idempotency key prefix `evora:idem`, no background poison checker, removed unmeasured performance numbers)
-
-### Changed
-- README and docstrings no longer claim "exactly-once"; Evora provides at-least-once delivery
-  with deduplication (effectively-once), with the caveats documented
-
-### Fixed
-- Type errors with newer `redis-py` typings (`mypy --strict` now passes on the latest release)
-- Flaky Redis integration test that published before the consumer group existed
-
----
-
 [Unreleased]: https://github.com/tase-nikol/evora/compare/v0.4.0...HEAD
 [0.4.0]: https://github.com/tase-nikol/evora/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/tase-nikol/evora/compare/v0.2.2...v0.3.0
+[0.2.2]: https://github.com/tase-nikol/evora/compare/v0.2.1...v0.2.2
+[0.2.1]: https://github.com/tase-nikol/evora/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/tase-nikol/evora/compare/v0.1.0...v0.2.0
-[0.1.0]: https://github.com/your-org/evora/releases/tag/v0.1.0
+[0.1.0]: https://github.com/tase-nikol/evora/releases/tag/v0.1.0
