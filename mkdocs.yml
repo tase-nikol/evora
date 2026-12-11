@@ -1,0 +1,56 @@
+site_name: Evora
+site_description: A reliability-first event processing runtime for Python microservices.
+site_url: https://tase-nikol.github.io/evora/docs/
+repo_url: https://github.com/tase-nikol/evora
+repo_name: tase-nikol/evora
+edit_uri: edit/main/docs/
+docs_dir: docs
+site_dir: _site/docs
+copyright: MIT licensed. Evora is alpha software.
+
+theme:
+  name: material
+  features:
+    - navigation.instant
+    - navigation.sections
+    - navigation.top
+    - search.suggest
+    - search.highlight
+    - content.code.copy
+  palette:
+    - media: "(prefers-color-scheme: light)"
+      scheme: default
+      primary: indigo
+      accent: indigo
+      toggle: {icon: material/weather-night, name: Switch to dark mode}
+    - media: "(prefers-color-scheme: dark)"
+      scheme: slate
+      primary: indigo
+      accent: indigo
+      toggle: {icon: material/weather-sunny, name: Switch to light mode}
+
+hooks:
+  - hooks/repo_links.py
+
+markdown_extensions:
+  - admonition
+  - tables
+  - toc: {permalink: true}
+  - pymdownx.highlight
+  - pymdownx.superfences
+  - pymdownx.inlinehilite
+
+nav:
+  - Home: README.md
+  - Guides:
+      - Quick reference: QUICK_REFERENCE.md
+      - Codecs: CODECS.md
+      - Idempotency stores: IDEMPOTENCY_STORES.md
+      - Schema governance: SCHEMA_GOVERNANCE.md
+      - Comparison: COMPARISON.md
+  - Brokers:
+      - Redis Streams: REDIS_STREAMS_API.md
+      - RabbitMQ: RABBITMQ_BROKER.md
+  - Operations:
+      - Poison message handling: POISON_MESSAGE_HANDLING.md
+      - Troubleshooting: TROUBLESHOOTING.md

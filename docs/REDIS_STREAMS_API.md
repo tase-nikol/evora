@@ -1,9 +1,9 @@
 # Redis Streams Broker - API Reference
 
 ## Table of Contents
-- [RedisStreamsBroker Class](#redisstreambroker-class)
+- [RedisStreamsBroker Class](#redisstreamsbroker-class)
 - [Public Methods](#public-methods)
-- [Configuration Parameters](#configuration-parameters)
+- [Constructor Parameters](#constructor-parameters)
 - [Helper Functions](#helper-functions)
 - [Message Format](#message-format)
 - [Error Handling](#error-handling)

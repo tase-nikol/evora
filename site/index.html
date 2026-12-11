@@ -1,0 +1,228 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Evora — reliability-first event processing for Python</title>
+<meta name="description" content="Evora is a small runtime between your message broker and your handlers that makes idempotency, versioned events, classified errors, durable retries and a dead letter queue mandatory.">
+<meta property="og:title" content="Evora — reliability-first event processing for Python">
+<meta property="og:description" content="Make idempotency, retries and dead-lettering mandatory, not optional. Redis Streams and RabbitMQ.">
+<meta property="og:type" content="website">
+<meta property="og:url" content="https://tase-nikol.github.io/evora/">
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='8' fill='%234f46e5'/><path d='M10 9h12v3H14v3h7v3h-7v3h8v3H10z' fill='white'/></svg>">
+<style>
+:root{
+  --bg:#ffffff;--bg2:#f6f7fb;--fg:#0f172a;--muted:#475569;--line:#e2e8f0;
+  --brand:#4f46e5;--brand2:#7c3aed;--code-bg:#0b1020;--code-fg:#e6e9f5;
+  --warn-bg:#fff7ed;--warn-line:#fed7aa;--warn-fg:#9a3412;
+  --radius:14px;
+}
+@media (prefers-color-scheme:dark){
+  :root{--bg:#0a0d18;--bg2:#10142a;--fg:#e8ebf7;--muted:#9aa4c2;--line:#222a4a;
+  --code-bg:#070a14;--warn-bg:#241a0f;--warn-line:#5b3a14;--warn-fg:#fdba74}
+}
+*{box-sizing:border-box}
+html{scroll-behavior:smooth}
+body{margin:0;background:var(--bg);color:var(--fg);
+  font:16px/1.65 ui-sans-serif,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
+  -webkit-font-smoothing:antialiased}
+a{color:var(--brand);text-decoration:none}
+a:hover{text-decoration:underline}
+code,pre{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+.wrap{max-width:1080px;margin:0 auto;padding:0 24px}
+header.nav{position:sticky;top:0;z-index:10;backdrop-filter:blur(10px);
+  background:color-mix(in srgb,var(--bg) 82%,transparent);border-bottom:1px solid var(--line)}
+header.nav .wrap{display:flex;align-items:center;justify-content:space-between;height:60px}
+.logo{font-weight:800;font-size:20px;letter-spacing:-.02em;color:var(--fg)}
+.logo span{background:linear-gradient(90deg,var(--brand),var(--brand2));-webkit-background-clip:text;background-clip:text;color:transparent}
+nav a{margin-left:22px;color:var(--muted);font-size:15px}
+nav a:hover{color:var(--fg);text-decoration:none}
+.hero{padding:88px 0 56px;text-align:center;
+  background:radial-gradient(900px 380px at 50% -80px,color-mix(in srgb,var(--brand) 22%,transparent),transparent)}
+.badge{display:inline-block;font-size:13px;font-weight:600;color:var(--warn-fg);background:var(--warn-bg);
+  border:1px solid var(--warn-line);padding:4px 12px;border-radius:999px;margin-bottom:22px}
+h1{font-size:clamp(34px,6vw,60px);line-height:1.08;letter-spacing:-.03em;margin:0 0 20px}
+h1 em{font-style:normal;background:linear-gradient(90deg,var(--brand),var(--brand2));-webkit-background-clip:text;background-clip:text;color:transparent}
+.lead{max-width:680px;margin:0 auto 32px;font-size:19px;color:var(--muted)}
+.cta{display:flex;gap:12px;justify-content:center;flex-wrap:wrap}
+.btn{display:inline-block;padding:12px 22px;border-radius:10px;font-weight:600;border:1px solid var(--line);color:var(--fg)}
+.btn:hover{text-decoration:none;border-color:var(--brand)}
+.btn.primary{background:linear-gradient(90deg,var(--brand),var(--brand2));color:#fff;border-color:transparent}
+.install{margin:36px auto 0;max-width:460px;display:flex;align-items:center;justify-content:space-between;gap:12px;
+  background:var(--code-bg);color:var(--code-fg);border-radius:12px;padding:14px 18px;text-align:left}
+.install code{font-size:15px}
+.install button{background:#1b2347;color:#cfd6f5;border:0;border-radius:8px;padding:6px 12px;cursor:pointer;font-size:13px}
+.install button:hover{background:#27316a}
+section{padding:72px 0}
+section.alt{background:var(--bg2);border-block:1px solid var(--line)}
+h2{font-size:clamp(26px,4vw,36px);letter-spacing:-.02em;margin:0 0 12px}
+.sub{color:var(--muted);max-width:720px;margin:0 0 40px}
+.grid{display:grid;gap:18px;grid-template-columns:repeat(auto-fit,minmax(250px,1fr))}
+.card{background:var(--bg);border:1px solid var(--line);border-radius:var(--radius);padding:22px}
+section.alt .card{background:var(--bg)}
+.card h3{margin:0 0 8px;font-size:17px}
+.card p{margin:0;color:var(--muted);font-size:15px}
+.two{display:grid;gap:36px;grid-template-columns:1fr 1.15fr;align-items:start}
+@media(max-width:860px){.two{grid-template-columns:1fr}}
+pre{margin:0;background:var(--code-bg);color:var(--code-fg);border-radius:var(--radius);padding:20px;overflow:auto;font-size:13.5px;line-height:1.6}
+.k{color:#c4a7ff}.s{color:#9be3a8}.c{color:#7a85ab}.f{color:#7cc4ff}
+ul.checks{list-style:none;padding:0;margin:0}
+ul.checks li{padding:8px 0 8px 30px;position:relative;border-bottom:1px solid var(--line)}
+ul.checks li::before{content:"✓";position:absolute;left:0;color:var(--brand);font-weight:700}
+table{width:100%;border-collapse:collapse;font-size:15px;background:var(--bg);border:1px solid var(--line);border-radius:var(--radius);overflow:hidden}
+th,td{text-align:left;padding:12px 14px;border-bottom:1px solid var(--line);vertical-align:top}
+th{background:var(--bg2);font-size:13px;text-transform:uppercase;letter-spacing:.04em;color:var(--muted)}
+tr:last-child td{border-bottom:0}
+.note{background:var(--warn-bg);border:1px solid var(--warn-line);color:var(--warn-fg);border-radius:var(--radius);padding:18px 20px}
+.note strong{display:block;margin-bottom:4px}
+footer{padding:40px 0;color:var(--muted);font-size:14px;border-top:1px solid var(--line)}
+footer .wrap{display:flex;justify-content:space-between;flex-wrap:wrap;gap:12px}
+</style>
+</head>
+<body>
+
+<header class="nav">
+  <div class="wrap">
+    <a class="logo" href="#"><span>Evora</span></a>
+    <nav>
+      <a href="#why">Why</a>
+      <a href="#example">Example</a>
+      <a href="#brokers">Brokers</a>
+      <a href="#limits">Limitations</a>
+      <a href="docs/">Docs</a>
+      <a href="https://github.com/tase-nikol/evora">GitHub</a>
+    </nav>
+  </div>
+</header>
+
+<main>
+<div class="hero">
+  <div class="wrap">
+    <span class="badge">Alpha · APIs may change between minor versions</span>
+    <h1>Event handlers that are <em>safe by default</em></h1>
+    <p class="lead">Evora sits between your message broker and your Python handlers and makes the reliability patterns mandatory: idempotency, versioned events, classified errors, durable retries and a dead letter queue.</p>
+    <div class="cta">
+      <a class="btn primary" href="docs/QUICK_REFERENCE/">Get started</a>
+      <a class="btn" href="https://github.com/tase-nikol/evora">View on GitHub</a>
+      <a class="btn" href="https://pypi.org/project/evora/">PyPI</a>
+    </div>
+    <div class="install">
+      <code>pip install evora</code>
+      <button type="button" onclick="navigator.clipboard.writeText('pip install evora');this.textContent='Copied'">Copy</button>
+    </div>
+  </div>
+</div>
+
+<section id="why">
+  <div class="wrap">
+    <h2>Most event systems fail the same way</h2>
+    <p class="sub">Someone forgets idempotency. Retry logic differs per service. Failed messages vanish. A crashed consumer leaves messages stuck. A schema change breaks a consumer silently. Evora turns each of these into a startup error or a built-in behaviour.</p>
+    <div class="grid">
+      <div class="card"><h3>Strict mode</h3><p>A handler without an idempotency policy, or an event without an integer <code>__version__</code>, is rejected when it is registered, not in production.</p></div>
+      <div class="card"><h3>Classified errors</h3><p><code>RetryableError</code> retries with backoff, <code>FatalError</code> and <code>ContractError</code> go straight to the DLQ. Unknown exceptions are retried.</p></div>
+      <div class="card"><h3>Durable retries</h3><p>Exponential backoff that survives restarts: a Redis sorted set, or TTL retry queues on RabbitMQ.</p></div>
+      <div class="card"><h3>Structured DLQ</h3><p>Failed messages are kept with the error details, so you can inspect and replay them.</p></div>
+      <div class="card"><h3>Schema governance</h3><p>An <code>evora schema check</code> CLI that fails CI on breaking event changes without a version bump.</p></div>
+      <div class="card"><h3>Crash recovery</h3><p>Unacknowledged messages are redelivered. Redis Streams also reclaims idle messages from dead consumers.</p></div>
+    </div>
+  </div>
+</section>
+
+<section id="example" class="alt">
+  <div class="wrap two">
+    <div>
+      <h2>A handler in a few lines</h2>
+      <p class="sub">Declare the event, the handler and its policies. Evora does the dedup, the retries and the dead-lettering.</p>
+      <ul class="checks">
+        <li>Deduplicated by event id</li>
+        <li>Retried up to <code>max_attempts</code> on <code>RetryableError</code></li>
+        <li>Dead-lettered when attempts run out</li>
+        <li>Same handler on Redis Streams or RabbitMQ</li>
+        <li>Bring your own wire format with a <a href="docs/CODECS/">custom codec</a></li>
+      </ul>
+    </div>
+    <pre><span class="k">class</span> <span class="f">UserRegistered</span>(Event):
+    __version__ = <span class="s">1</span>
+
+    <span class="k">class</span> <span class="f">Data</span>(BaseModel):
+        user_id: int
+        email: str
+
+    data: Data
+
+    <span class="k">@classmethod</span>
+    <span class="k">def</span> <span class="f">event_type</span>(cls) -> str:
+        <span class="k">return</span> <span class="s">"users.registered"</span>
+
+
+<span class="k">@subscribe</span>(
+    UserRegistered,
+    max_attempts=<span class="s">5</span>,
+    idempotency=IdempotencyPolicy(
+        mode=<span class="s">"event_id"</span>, ttl_seconds=<span class="s">86400</span>
+    ),
+)
+<span class="k">async def</span> <span class="f">send_welcome</span>(event, ctx):
+    <span class="k">await</span> email.send(event.data.email)
+
+app = App(
+    broker=RedisStreamsBroker(client=r, group_id=<span class="s">"email"</span>),
+    source=<span class="s">"email-service"</span>,
+    idempotency_store=RedisIdempotencyStore(client=r),
+    strict=<span class="k">True</span>,
+)
+app.add_handler(send_welcome)
+<span class="k">await</span> app.run()</pre>
+  </div>
+</section>
+
+<section id="brokers">
+  <div class="wrap">
+    <h2>Pick your broker and store</h2>
+    <p class="sub">One programming model, swappable infrastructure.</p>
+    <table>
+      <tr><th>Component</th><th>Options</th><th>Notes</th></tr>
+      <tr><td>Broker</td><td>Redis Streams</td><td>Consumer groups, ZSET retries, idle-message reclaim, DLQ stream</td></tr>
+      <tr><td></td><td>RabbitMQ</td><td>aio-pika, durable TTL retry queues, DLQ, optional topic-exchange bindings</td></tr>
+      <tr><td></td><td>Memory</td><td>For tests. No persistence and no retries</td></tr>
+      <tr><td>Idempotency store</td><td>Redis, SQLite, in-memory</td><td>Or implement the small store interface yourself</td></tr>
+      <tr><td>Observability</td><td>OpenTelemetry, in-memory counters</td><td>Metrics for consume, retry, publish and handler duration</td></tr>
+    </table>
+  </div>
+</section>
+
+<section id="limits" class="alt">
+  <div class="wrap">
+    <h2>What Evora is, and is not</h2>
+    <p class="sub">Honest scope, so you can decide quickly.</p>
+    <div class="grid">
+      <div class="card"><h3>At-least-once, not exactly-once</h3><p>Delivery is at-least-once, and handlers are deduplicated by event id. An event is marked seen after the handler succeeds.</p></div>
+      <div class="card"><h3>Not a task queue</h3><p>Evora is not Celery and does not schedule jobs. See the <a href="docs/COMPARISON/">comparison</a> with FastStream and Celery.</p></div>
+      <div class="card"><h3>Async handlers only</h3><p>Sync handlers and a publish helper are planned. See the roadmap in the changelog.</p></div>
+    </div>
+    <p></p>
+    <div class="note"><strong>Alpha software</strong>No performance benchmarks are published yet, and the APIs can change between minor versions. Pin a range such as <code>evora&gt;=0.4,&lt;0.5</code>.</div>
+  </div>
+</section>
+
+<section>
+  <div class="wrap" style="text-align:center">
+    <h2>Try it in five minutes</h2>
+    <p class="sub" style="margin-inline:auto">Install from PyPI, start Redis or RabbitMQ, and follow the quick reference.</p>
+    <div class="cta">
+      <a class="btn primary" href="docs/QUICK_REFERENCE/">Quick reference</a>
+      <a class="btn" href="https://github.com/tase-nikol/evora/tree/main/examples">Examples</a>
+      <a class="btn" href="https://github.com/tase-nikol/evora/blob/main/CHANGELOG.md">Changelog</a>
+    </div>
+  </div>
+</section>
+</main>
+
+<footer>
+  <div class="wrap">
+    <span>Evora · MIT licensed</span>
+    <span><a href="https://github.com/tase-nikol/evora">GitHub</a> · <a href="https://pypi.org/project/evora/">PyPI</a> · <a href="docs/">Documentation</a></span>
+  </div>
+</footer>
+</body>
+</html>
