@@ -87,21 +87,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-### Added
-- **RabbitMQ Broker** (`evora.brokers.rabbitmq.RabbitMQBroker`, install with `pip install evora[rabbitmq]`)
-  - Direct exchange with durable per-channel queue and `<channel>.dlq`
-  - Durable retry via per-attempt TTL queues with exponential backoff
-  - Rejected messages are dead-lettered to the DLQ instead of dropped
-
-- **Redis-free idempotency**: `InMemoryIdempotencyStore` and durable `SQLiteIdempotencyStore`
-- Failure-injection tests for RabbitMQ (consumer crash mid-message, durable retry after consumer loss)
-- Docs: RabbitMQ broker, idempotency stores, comparison with FastStream and Celery
-
-### Changed
-- README and docstrings no longer claim "exactly-once"; Evora provides at-least-once delivery
-  with deduplication (effectively-once), with the caveats documented
-
-### Planned for v0.3.0
+### Planned for v0.4.0
 - OpenTelemetry tracing integration
 - Prometheus metrics export
 - Structured logging with correlation IDs
@@ -114,7 +100,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Performance benchmarking suite
 - Enhanced monitoring dashboards
 
+## [0.3.0] - 2026-12-11
+
+### Added
+- **RabbitMQ Broker** (`evora.brokers.rabbitmq.RabbitMQBroker`, install with `pip install "evora[rabbitmq]"`)
+  - Direct exchange with a durable per-channel queue and `<channel>.dlq`
+  - Durable retry via per-attempt TTL queues with exponential backoff
+  - Rejected messages are dead-lettered to the DLQ instead of dropped
+- **Redis-free idempotency**: `InMemoryIdempotencyStore` and durable `SQLiteIdempotencyStore`
+- Failure-injection tests for RabbitMQ (consumer crash mid-message, durable retry after consumer loss)
+- RabbitMQ service container in CI
+- Docs: RabbitMQ broker, idempotency stores, comparison with FastStream and Celery
+
+### Changed
+- README and docstrings no longer claim "exactly-once"; Evora provides at-least-once delivery
+  with deduplication (effectively-once), with the caveats documented
+
+### Fixed
+- Type errors with newer `redis-py` typings (`mypy --strict` now passes on the latest release)
+- Flaky Redis integration test that published before the consumer group existed
+
 ---
 
+[Unreleased]: https://github.com/tase-nikol/evora/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/tase-nikol/evora/compare/v0.2.2...v0.3.0
 [0.2.0]: https://github.com/tase-nikol/evora/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/your-org/evora/releases/tag/v0.1.0
