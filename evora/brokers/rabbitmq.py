@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 import uuid
 from dataclasses import dataclass, field
-from typing import Any, Awaitable, Callable, Mapping
+from typing import Any, Awaitable, Callable, Mapping, Sequence
 
 import aio_pika
 import anyio
@@ -83,11 +83,34 @@ class RabbitMQBroker:
 
     Retry:
       schedule_retry() publishes to the retry queue and ACKs the original message.
+
+    Using an existing (e.g. topic) exchange:
+      Set ``exchange_type="topic"`` (and ``declare_exchange=False`` to require that the exchange
+      already exists instead of declaring it), and map each channel (= queue name) to the routing
+      key patterns it should receive with ``bindings``::
+
+          RabbitMQBroker(
+              url=...,
+              exchange_name="app.commands",
+              exchange_type="topic",
+              declare_exchange=False,
+              bindings={"employee.confirmed": ["employee.*.confirmed"]},
+          )
+
+      In this mode retries and DLQ messages are dead-lettered straight to their queue through
+      the default exchange, so they do not depend on the exchange type or on routing keys.
+      Always use NEW queue names: RabbitMQ rejects redeclaring a queue with different arguments.
+      With the defaults (direct exchange, no bindings) behaviour is unchanged.
     """
 
     url: str
     exchange_name: str = "evora"
     prefetch: int = 50
+
+    # topology (defaults keep the original direct-exchange behaviour)
+    exchange_type: str = "direct"
+    declare_exchange: bool = True
+    bindings: Mapping[str, Sequence[str]] | None = None
 
     # retry tuning
     base_delay_ms: int = 500
@@ -99,6 +122,38 @@ class RabbitMQBroker:
     _exchange: AbstractExchange | None = field(default=None, init=False)
     _lock: anyio.Lock = field(default_factory=anyio.Lock, init=False)
     _topology_ready: set[str] = field(default_factory=set, init=False)
+
+    def __post_init__(self) -> None:
+        valid = {t.value for t in ExchangeType}
+        if self.exchange_type not in valid:
+            raise ValueError(
+                f"exchange_type must be one of {sorted(valid)}, got {self.exchange_type!r}"
+            )
+
+    @property
+    def _dead_letter_direct(self) -> bool:
+        """True when retries/DLQ must bypass the exchange (non-default topology)."""
+        return self.exchange_type != "direct" or bool(self.bindings)
+
+    def _binding_keys(self, channel: str) -> list[str]:
+        """Routing keys the queue for ``channel`` is bound with."""
+        if self.bindings and channel in self.bindings:
+            return list(self.bindings[channel])
+        return [channel]
+
+    def _main_queue_arguments(self, channel: str) -> dict[str, Any]:
+        dlq_name = f"{channel}.dlq"
+        return {
+            "x-dead-letter-exchange": "" if self._dead_letter_direct else self.exchange_name,
+            "x-dead-letter-routing-key": dlq_name,
+        }
+
+    def _retry_queue_arguments(self, channel: str, delay_ms: int) -> dict[str, Any]:
+        return {
+            "x-message-ttl": delay_ms,
+            "x-dead-letter-exchange": "" if self._dead_letter_direct else self.exchange_name,
+            "x-dead-letter-routing-key": channel,
+        }
 
     async def _ensure_connected(self) -> None:
         """
@@ -116,13 +171,23 @@ class RabbitMQBroker:
                 return
             self._topology_ready.clear()
             connection = await aio_pika.connect_robust(self.url)
-            channel = await connection.channel()
-            await channel.set_qos(prefetch_count=self.prefetch)
-            self._exchange = await channel.declare_exchange(
-                self.exchange_name,
-                ExchangeType.DIRECT,
-                durable=True,
-            )
+            try:
+                channel = await connection.channel()
+                await channel.set_qos(prefetch_count=self.prefetch)
+                exchange: AbstractExchange
+                if self.declare_exchange:
+                    exchange = await channel.declare_exchange(
+                        self.exchange_name,
+                        ExchangeType(self.exchange_type),
+                        durable=True,
+                    )
+                else:
+                    # Passive: fail loudly if the exchange does not already exist.
+                    exchange = await channel.get_exchange(self.exchange_name, ensure=True)
+            except BaseException:
+                await connection.close()
+                raise
+            self._exchange = exchange
             self._connection = connection
             self._channel = channel
 
@@ -154,7 +219,8 @@ class RabbitMQBroker:
             # A DLQ itself: plain durable queue (must match how the parent declares it).
             dlq_q = await self._channel.declare_queue(channel, durable=True)
             if channel not in self._topology_ready:
-                await dlq_q.bind(self._exchange, routing_key=channel)
+                if not self._dead_letter_direct:
+                    await dlq_q.bind(self._exchange, routing_key=channel)
                 self._topology_ready.add(channel)
             return dlq_q
 
@@ -162,15 +228,14 @@ class RabbitMQBroker:
         q = await self._channel.declare_queue(
             channel,
             durable=True,
-            arguments={
-                "x-dead-letter-exchange": self.exchange_name,
-                "x-dead-letter-routing-key": dlq_name,
-            },
+            arguments=self._main_queue_arguments(channel),
         )
         if channel not in self._topology_ready:
-            await q.bind(self._exchange, routing_key=channel)
+            for routing_key in self._binding_keys(channel):
+                await q.bind(self._exchange, routing_key=routing_key)
             dlq = await self._channel.declare_queue(dlq_name, durable=True)
-            await dlq.bind(self._exchange, routing_key=dlq_name)
+            if not self._dead_letter_direct:
+                await dlq.bind(self._exchange, routing_key=dlq_name)
             self._topology_ready.add(channel)
         return q
 
@@ -198,11 +263,7 @@ class RabbitMQBroker:
         assert self._exchange is not None
 
         retry_queue = f"{channel}.retry.{attempt}"
-        args: dict[str, Any] = {
-            "x-message-ttl": delay_ms,
-            "x-dead-letter-exchange": self.exchange_name,
-            "x-dead-letter-routing-key": channel,
-        }
+        args = self._retry_queue_arguments(channel, delay_ms)
         # Queue name is the "address"; we publish to default
         # exchange "" with routing_key=<queue_name>
         await self._channel.declare_queue(retry_queue, durable=True, arguments=args)
@@ -234,8 +295,17 @@ class RabbitMQBroker:
             - Messages are published with PERSISTENT delivery mode for durability
             - A unique message_id (UUID) is automatically generated
             - The channel topology (queues and bindings) is ensured before publishing
+              (with ``bindings``/non-direct exchanges, only for configured channels and DLQs;
+              other channels are plain routing keys on the exchange)
         """
-        await self._ensure_channel_topology(channel)
+        if self._dead_letter_direct and not (
+            channel.endswith(".dlq") or (self.bindings and channel in self.bindings)
+        ):
+            # Shared/topic exchange: ``channel`` is just a routing key here. Do not create a
+            # queue named after it (nothing would consume it and messages would pile up).
+            await self._ensure_connected()
+        else:
+            await self._ensure_channel_topology(channel)
         assert self._exchange is not None
 
         hdrs: dict[str, Any] = dict(headers or {})
@@ -251,6 +321,12 @@ class RabbitMQBroker:
             delivery_mode=aio_pika.DeliveryMode.PERSISTENT,
             content_type="application/json",
         )
+        if self._dead_letter_direct and channel.endswith(".dlq"):
+            # DLQ queues are not bound to the (possibly shared) exchange in this mode:
+            # deliver straight to the queue so no other binding on the exchange sees it.
+            assert self._channel is not None
+            await self._channel.default_exchange.publish(msg, routing_key=channel)
+            return
         await self._exchange.publish(msg, routing_key=channel)
 
     async def schedule_retry(

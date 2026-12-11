@@ -6,6 +6,7 @@
 - [Topology](#topology)
 - [Retry Flow](#retry-flow)
 - [Failure Handling and DLQ](#failure-handling-and-dlq)
+- [Using an Existing Topic Exchange](#using-an-existing-topic-exchange)
 - [Message Format](#message-format)
 - [Usage Example](#usage-example)
 - [Operational Notes](#operational-notes)
@@ -44,6 +45,9 @@ broker = RabbitMQBroker(url="amqp://user:password@localhost:5672/")
 | `url` | `str` | Required | AMQP connection URL |
 | `exchange_name` | `str` | `"evora"` | Name of the durable direct exchange |
 | `prefetch` | `int` | `50` | Channel QoS prefetch count (unacked messages in flight) |
+| `exchange_type` | `str` | `"direct"` | Exchange type: `direct`, `topic`, `fanout` or `headers` |
+| `declare_exchange` | `bool` | `True` | `False` = the exchange must already exist (passive check, never created or changed) |
+| `bindings` | `Mapping[str, Sequence[str]] \| None` | `None` | Channel (queue name) → routing-key patterns to bind. Default: the channel name itself |
 | `base_delay_ms` | `int` | `500` | Base retry delay (exponential backoff) |
 | `max_delay_ms` | `int` | `30000` | Maximum retry delay cap (30 seconds) |
 
@@ -118,6 +122,39 @@ Rejected messages are never requeued, which avoids hot loops on poison messages.
 
 The DLQ name is always `<channel>.dlq`. Keep the `App` `dlq_suffix` at its default `".dlq"` when
 using this broker.
+
+---
+
+## Using an Existing Topic Exchange
+
+By default Evora owns a direct exchange and the channel name is both the queue name and the routing
+key. To consume from an exchange that other systems already publish to, configure the topology:
+
+```python
+broker = RabbitMQBroker(
+    url="amqp://user:password@localhost:5672/",
+    exchange_name="app.commands",       # existing topic exchange
+    exchange_type="topic",
+    declare_exchange=False,              # fail if it does not exist; never alter it
+    bindings={"employee.confirmed": ["employee.*.confirmed"]},   # queue -> patterns
+)
+```
+
+In this mode:
+
+- Each channel is a **queue name**; `bindings` decides which routing keys reach it. A channel
+  without an entry is bound with its own name.
+- **Retries and DLQ messages are routed straight to their queue** (through the default exchange),
+  so they never depend on the exchange type or on routing keys. Nothing is published to the
+  shared exchange for them, so other bindings on it (even `#`) never see retry or DLQ traffic.
+- `publish(channel, ...)` sends to the exchange with `channel` as the routing key. It does not create a
+  queue for channels that are not in `bindings`.
+- Use **new queue names**. RabbitMQ rejects redeclaring an existing queue with different
+  arguments, so do not point Evora at queues created by another system.
+- Messages that are not Evora envelopes need a [codec](CODECS.md).
+
+With the defaults (direct exchange, no `bindings`) the topology is exactly as before, so queues
+created by earlier versions keep working.
 
 ---
 

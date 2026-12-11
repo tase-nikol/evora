@@ -87,6 +87,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **Pluggable codec** (`evora.codec.Codec`, `App(codec=...)`): consume messages that are not Evora
+  envelopes. With a custom codec the DLQ keeps the original bytes (error details in headers)
+- **RabbitMQ topology options**: `exchange_type`, `declare_exchange` and `bindings`, so Evora can
+  consume from an existing (e.g. topic) exchange. In that mode retries and DLQ messages are
+  dead-lettered straight to their queue and never touch the shared exchange
+- Docs: `CODECS.md`, "Using an Existing Topic Exchange"
+
+### Fixed
+- `RabbitMQBroker` closes its connection if exchange setup fails
+
+> Defaults are unchanged: the direct-exchange topology and Evora envelope format behave as in 0.3.x.
+
 ### Planned for v0.4.0
 - OpenTelemetry tracing integration
 - Prometheus metrics export
