@@ -30,12 +30,15 @@ import json
 import os
 import time
 from dataclasses import dataclass
-from typing import Awaitable, Callable
+from typing import Any, Awaitable, Callable, cast
 
 import anyio
 import redis.asyncio as redis
 
 from .base import Message
+
+# (message id, field map) as returned by Redis stream commands
+_StreamEntry = tuple[bytes | str, dict[bytes | str, bytes | str]]
 
 
 def _now_ms() -> int:
@@ -403,18 +406,21 @@ class RedisStreamsBroker:
             pass
 
         # Fallback: XPENDING_RANGE + XCLAIM
-        pending = await self.client.xpending_range(
-            name=channel,
-            groupname=self.group_id,
-            min="-",
-            max="+",
-            count=count,
+        pending = cast(
+            "list[dict[str, Any]]",
+            await self.client.xpending_range(
+                name=channel,
+                groupname=self.group_id,
+                min="-",
+                max="+",
+                count=count,
+            ),
         )
         if not pending:
             return []
 
         # Filter by idle time; claim only those
-        ids = []
+        ids: list[Any] = []
         for e in pending:
             if e["time_since_delivered"] >= min_idle_ms:
                 ids.append(e["message_id"])
@@ -422,12 +428,15 @@ class RedisStreamsBroker:
         if not ids:
             return []
 
-        claimed = await self.client.xclaim(
-            name=channel,
-            groupname=self.group_id,
-            consumername=consumer,
-            min_idle_time=min_idle_ms,
-            message_ids=ids,
+        claimed = cast(
+            "list[tuple[str | bytes, dict[bytes | str, bytes | str]]]",
+            await self.client.xclaim(
+                name=channel,
+                groupname=self.group_id,
+                consumername=consumer,
+                min_idle_time=min_idle_ms,
+                message_ids=ids,
+            ),
         )
         return [(mid, fields) for (mid, fields) in claimed]
 
@@ -1010,12 +1019,15 @@ class RedisStreamsBroker:
                 now = _now_ms()
                 for ch in channels:
                     zkey = ch + self.retry_zset_suffix
-                    due_members = await self.client.zrangebyscore(
-                        zkey,
-                        "-inf",
-                        now,
-                        start=0,
-                        num=100,
+                    due_members = cast(
+                        "list[bytes | str]",
+                        await self.client.zrangebyscore(
+                            zkey,
+                            "-inf",
+                            now,
+                            start=0,
+                            num=100,
+                        ),
                     )
 
                     if not due_members:
@@ -1140,12 +1152,15 @@ class RedisStreamsBroker:
                 streams: dict[bytes | str | memoryview, int | bytes | str | memoryview] = {
                     ch: ">" for ch in channels
                 }
-                resp = await self.client.xreadgroup(
-                    groupname=self.group_id,
-                    consumername=self._consumer(),
-                    streams=streams,
-                    count=self.batch_size,
-                    block=self.block_ms,
+                resp = cast(
+                    "list[tuple[bytes | str, list[_StreamEntry]]]",
+                    await self.client.xreadgroup(
+                        groupname=self.group_id,
+                        consumername=self._consumer(),
+                        streams=streams,
+                        count=self.batch_size,
+                        block=self.block_ms,
+                    ),
                 )
                 if not resp:
                     continue
