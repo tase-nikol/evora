@@ -4,7 +4,7 @@ Thank you for your interest in contributing to Evora! This document provides gui
 
 ## 🎯 Project Vision
 
-Evora aims to be a production-grade event processing runtime that **enforces reliability patterns at the framework level**. We prioritize:
+Evora aims to be a reliability-first event processing runtime (currently alpha) that **enforces reliability patterns at the framework level**. We prioritize:
 
 1. **Reliability First**: Making it impossible to forget critical safeguards
 2. **Developer Experience**: Clear APIs, helpful error messages, comprehensive documentation
@@ -23,7 +23,7 @@ Evora aims to be a production-grade event processing runtime that **enforces rel
 
 1. **Clone the repository**
    ```bash
-   git clone https://github.com/your-org/evora.git
+   git clone https://github.com/tase-nikol/evora.git
    cd evora
    ```
 
@@ -43,10 +43,14 @@ Evora aims to be a production-grade event processing runtime that **enforces rel
    pytest
    ```
 
-5. **Start Redis for integration tests**
+5. **Start Redis and RabbitMQ for integration tests** (optional)
    ```bash
-   docker run -p 6379:6379 redis:latest
+   docker run -d -p 6379:6379 redis:latest
+   docker run -d -p 5672:5672 rabbitmq:3
    ```
+   Redis tests expect `redis://localhost:6379`. RabbitMQ tests use `amqp://guest:guest@localhost:5672/` by
+   default; override with the `RABBITMQ_URL` environment variable. Live RabbitMQ tests are skipped
+   automatically when the broker is unreachable.
 
 ## 📝 Development Guidelines
 
@@ -57,9 +61,10 @@ Evora aims to be a production-grade event processing runtime that **enforces rel
 - Type hints are required for public APIs
 - Docstrings for all public functions and classes
 
-Run linting:
+Run linting and type checks (CI runs both):
 ```bash
-ruff check evora/
+ruff check .
+mypy evora
 ```
 
 ### Testing
@@ -107,10 +112,10 @@ Types:
 
 Examples:
 ```
-feat(broker): add Kafka broker implementation
+feat(broker): add NATS broker (illustrative example)
 
-Implements BaseBroker interface for Apache Kafka with
-consumer group support and offset management.
+Implements the Broker interface for NATS JetStream with
+durable consumers and ack handling.
 
 Closes #123
 ```
@@ -127,14 +132,14 @@ Add test coverage for the edge case.
 ### Key Components
 
 - **`evora/core.py`**: Event contracts, envelopes, registry
-- **`evora/app.py`**: Application layer, handler registry, subscribe decorator
-- **`evora/runtime.py`**: Retry policies, execution logic
-- **`evora/brokers/`**: Broker implementations (Redis, Memory)
-- **`evora/idempotency.py`**: Idempotency interfaces
-- **`evora/idempotency_redis.py`**: Redis-backed idempotency store
-- **`evora/errors.py`**: Error classification
-- **`evora/schema/`**: Schema governance tools
-- **`evora/observability/`**: Telemetry and monitoring
+- **`evora/app.py`**: `App`, `@subscribe`, dispatch, retry/DLQ decisions
+- **`evora/codec.py`**: `Codec` protocol and the default `EvoraCodec`
+- **`evora/runtime.py`**: Retry policies
+- **`evora/errors.py`**: `RetryableError`, `FatalError`, `ContractError`
+- **`evora/brokers/`**: `base.py` (interface), `redis_streams.py`, `rabbitmq.py`, `memory.py`
+- **`evora/idempotency/`**: `base.py` (interface), `redis_store.py`, `sqlite_store.py`, `memory_store.py`
+- **`evora/schema/`**: Schema extraction, diff and compatibility (used by `evora schema ...` in `cli.py`)
+- **`evora/observability/`**: Telemetry protocol, OpenTelemetry and simple in-memory implementations
 
 ### Design Principles
 

@@ -42,7 +42,7 @@ docker run -d -p 6379:6379 redis:7-alpine
 
 2. **Install dependencies:**
 ```bash
-pip install redis pydantic anyio
+pip install evora      # from the repo root: pip install -e .
 ```
 
 ### Demo Scenarios
@@ -97,7 +97,7 @@ python examples/redis_poison_demo.py 3
 1. Consumer **crashes** (exits) when processing user_id=99
 2. Message enters PEL (unacknowledged)
 3. Restart consumer: `python examples/redis_poison_demo.py --consumer`
-4. After ~10 seconds: poison checker detects idle message
+4. After ~10 seconds: a running consumer reclaims the idle message
 5. `XCLAIM` reclaims message
 6. Message reprocessed (crashes again)
 7. After 5 deliveries → **DLQ routing**
@@ -130,7 +130,7 @@ python examples/redis_poison_demo.py 4
 **Expected:**
 1. Handler **hangs** (never returns) for user_id=88
 2. Message stays in PEL (no ACK, no error)
-3. After ~10 seconds: poison checker detects idle message
+3. After ~10 seconds: a running consumer reclaims the idle message
 4. `XCLAIM` moves to another consumer (or same consumer)
 5. Message reprocessed (hangs again)
 6. After 5 deliveries → **DLQ routing**
@@ -160,11 +160,8 @@ python examples/redis_poison_demo.py dlq
 
   Message ID: 1234567890-1
     v: <original event bytes>
-    reason: poison_message
-    delivery_count: 5
-    idle_ms: 12000
-    original_channel: users.events
-    original_msg_id: 1234567890-0
+    reason: poison_max_attempts_exceeded
+    attempt: 11
 ```
 
 ---
@@ -181,14 +178,12 @@ broker = RedisStreamsBroker(
     # Adjust these for your needs
     poison_idle_ms=10_000,        # 10s (demo) vs 60s (production)
     poison_max_deliveries=5,       # 5 (demo) vs 10 (production)
-    poison_check_interval_s=5.0,   # 5s (demo) vs 10s (production)
 )
 ```
 
 **Low latency:**
 ```python
 poison_idle_ms=5_000          # 5 seconds
-poison_check_interval_s=2.0   # Check every 2s
 ```
 
 **High volume:**
@@ -234,7 +229,7 @@ redis-cli ZRANGE users.events.retry.z 0 -1 WITHSCORES
 ### Clear Everything (Reset Demo)
 ```bash
 redis-cli DEL users.events users.events.dlq users.events.retry.z
-redis-cli DEL "evora:idempotency:*"
+redis-cli DEL "evora:idem:*"
 ```
 
 ---
@@ -256,14 +251,14 @@ redis-cli DEL "evora:idempotency:*"
    └─ Retryable → schedule_retry (ZADD) + XACK
    └─ Crash → No ACK (enters PEL)
 
-3. Retry Scheduler (background)
+3. Retry Scheduler (background task)
    ├─ ZRANGEBYSCORE (find due retries)
    └─ XADD (republish)
 
-4. Poison Checker (background)
-   ├─ XPENDING (scan PEL)
-   ├─ delivery_count < max → XCLAIM (reclaim)
-   └─ delivery_count >= max → DLQ + XACK
+4. Reclaim (inside the consumer loop, no separate task)
+   ├─ XAUTOCLAIM entries idle > poison_idle_ms
+   ├─ attempt <= poison_max_deliveries → process again
+   └─ attempt >  poison_max_deliveries → DLQ + XACK
 
 5. DLQ
    └─ XADD users.events.dlq (with metadata)

@@ -217,8 +217,8 @@ You can also write your own (two async methods). See
 Failed messages are published to `<channel>.dlq`:
 
 - **Redis Streams:** a stream. Handler failures publish the envelope with the error details in its
-  `meta`. Poison messages are written with `reason`, `delivery_count`, `idle_ms`, `original_channel`
-  and `original_msg_id` fields.
+  `meta`. Entries the broker itself dead-letters are written with `v` (original bytes),
+  `reason` (`poison_max_attempts_exceeded` or `broker_handler_exception`) and `attempt`.
 - **RabbitMQ:** a durable queue. For Evora envelopes, the error details are in the envelope's `meta`;
   with a custom codec the original bytes are kept and details are in headers (`x-error-type`, ...).
 

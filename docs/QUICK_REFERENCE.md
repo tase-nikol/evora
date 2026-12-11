@@ -4,68 +4,89 @@
 
 ### Installation
 ```bash
-pip install redis pydantic anyio
+pip install evora                  # core + Redis Streams broker
+pip install "evora[rabbitmq]"      # + RabbitMQ broker (aio-pika)
+pip install "evora[otel]"          # + OpenTelemetry
 ```
+
+Requires Python 3.11+.
 
 ### Basic Usage
 ```python
+import asyncio
+
+import redis.asyncio as redis
+from pydantic import BaseModel
+
 from evora.app import App, subscribe
 from evora.brokers.redis_streams import RedisStreamsBroker
-from evora.idempotency import IdempotencyPolicy
-from evora.idempotency_redis import RedisIdempotencyStore
 from evora.core import Event
-from pydantic import BaseModel
-import redis.asyncio as redis
+from evora.idempotency import IdempotencyPolicy
+from evora.idempotency.redis_store import RedisIdempotencyStore
+
 
 # Define event
 class UserEvent(Event):
-    __version__ = 1
-    
+    __version__ = 1  # explicit integer version is required in strict mode
+
     class Data(BaseModel):
         user_id: int
         action: str
-    
+
     data: Data
-    
+
     @classmethod
     def event_type(cls) -> str:
         return "users.events"
 
+
 # Define handler
 @subscribe(
     UserEvent,
-    retry="exponential",
     max_attempts=5,
     dlq=True,
     idempotency=IdempotencyPolicy(mode="event_id", ttl_seconds=86400),
 )
 async def handle_user_event(event: UserEvent, ctx):
     print(f"Processing: {event.data.user_id} - {event.data.action}")
-    # Your logic here
+
 
 # Setup app
 async def main():
     r = redis.Redis(host="localhost", port=6379, decode_responses=False)
-    
-    broker = RedisStreamsBroker(client=r, group_id="my-service")
-    idempotency = RedisIdempotencyStore(client=r)
-    
+
     app = App(
-        broker=broker,
+        broker=RedisStreamsBroker(client=r, group_id="my-service"),
         source="my-service",
-        idempotency_store=idempotency,
+        idempotency_store=RedisIdempotencyStore(client=r),
         strict=True,
     )
-    
     app.add_handler(handle_user_event)
-    
-    # Run consumer
-    await app.run()
 
-if __name__ == "__main__":
-    import asyncio
-    asyncio.run(main())
+    await app.run()  # consume until cancelled
+
+
+asyncio.run(main())
 ```
+
+### Choosing a broker and an idempotency store
+
+```python
+# Brokers
+from evora.brokers.redis_streams import RedisStreamsBroker   # production
+from evora.brokers.rabbitmq import RabbitMQBroker            # production (pip install "evora[rabbitmq]")
+from evora.brokers.memory import MemoryBroker                # tests only: no retries
+
+broker = RabbitMQBroker(url="amqp://user:password@localhost:5672/")
+
+# Idempotency stores
+from evora.idempotency.redis_store import RedisIdempotencyStore    # shared, durable
+from evora.idempotency.sqlite_store import SQLiteIdempotencyStore  # durable, single host
+from evora.idempotency.memory_store import InMemoryIdempotencyStore  # tests
+```
+
+Any broker works with any idempotency store. See [RABBITMQ_BROKER.md](RABBITMQ_BROKER.md) and
+[IDEMPOTENCY_STORES.md](IDEMPOTENCY_STORES.md).
 
 ---
 
@@ -76,14 +97,14 @@ if __name__ == "__main__":
 event = UserEvent(data=UserEvent.Data(user_id=1, action="login"))
 await app.publish(event)
 
-# With partition key
+# With a key (stored with the message; Redis streams keep messages ordered by id)
 await app.publish(event, key=f"user-{event.data.user_id}")
 
 # Custom channel
 await app.publish(event, channel="users.important")
 
 # With tracing
-await app.publish(event, traceparent="00-trace-id-span-id-01")
+await app.publish(event, traceparent="00-<trace-id>-<span-id>-01")
 ```
 
 ---
@@ -97,90 +118,98 @@ from evora.errors import RetryableError, FatalError, ContractError
 async def handle_event(event: MyEvent, ctx):
     try:
         await process(event)
-    
+
     except TimeoutError as e:
         # Transient failure → retry with exponential backoff
         raise RetryableError(f"Timeout: {e}") from e
-    
+
     except ValueError as e:
         # Bad data → DLQ immediately, no retry
         raise ContractError(f"Invalid data: {e}") from e
-    
+
     except PermissionError as e:
-        # Business rule violation → DLQ, no retry
+        # Business rule violation → DLQ immediately, no retry
         raise FatalError(f"Access denied: {e}") from e
 ```
 
-**Error Routing:**
-- `RetryableError` → Retry up to `max_attempts` → DLQ if exhausted
+**Error routing:**
+- `RetryableError` → retried up to `max_attempts`, then DLQ
 - `FatalError` → DLQ immediately
 - `ContractError` → DLQ immediately
-- Unknown error → Retry (treated as retryable)
+- Any other exception → treated as retryable
+
+`ctx` gives you `ctx.envelope` (id, type, source, `meta`), `ctx.message` (channel, headers,
+`attempt`) and `ctx.handler_name`.
 
 ---
 
 ## 🔧 Configuration
 
-### Broker Settings
+### Redis Streams broker
 ```python
 broker = RedisStreamsBroker(
     client=redis_client,
     group_id="my-service",
-    
-    # Consumption
-    block_ms=2000,              # XREADGROUP block time
-    batch_size=50,              # Messages per poll
-    
-    # Retry (app-level)
-    base_delay_ms=500,          # Initial retry delay
-    max_delay_ms=30_000,        # Max retry delay (exponential cap)
-    
-    # Poison detection (broker-level)
-    poison_idle_ms=60_000,      # 60s idle → reclaim
-    poison_max_deliveries=10,   # 10 deliveries → DLQ
-    poison_check_interval_s=10.0,  # Check PEL every 10s
+
+    block_ms=2000,                 # XREADGROUP block time
+    batch_size=50,                 # messages per poll
+
+    base_delay_ms=500,             # retry backoff base
+    max_delay_ms=30_000,           # retry backoff cap
+
+    poison_idle_ms=60_000,         # idle this long → reclaim
+    poison_max_deliveries=10,      # this many deliveries → DLQ
+)
+```
+(`poison_check_interval_s` still exists but is unused: reclaiming happens in the consumer loop.)
+
+### RabbitMQ broker
+```python
+broker = RabbitMQBroker(
+    url="amqp://user:password@localhost:5672/",
+    exchange_name="evora",
+    prefetch=50,
+    base_delay_ms=500,
+    max_delay_ms=30_000,
+    # existing topic exchange (see RABBITMQ_BROKER.md):
+    # exchange_type="topic", declare_exchange=False,
+    # bindings={"my.queue": ["orders.*.created"]},
 )
 ```
 
-### App Settings
+### App
 ```python
 app = App(
     broker=broker,
-    source="my-service",         # Service name (consumer name)
+    source="my-service",         # service name stamped on published events
     idempotency_store=store,
-    strict=True,                 # Enforce idempotency + versions
-    dlq_suffix=".dlq",          # DLQ channel naming
+    strict=True,                 # require idempotency policy + integer __version__
+    dlq_suffix=".dlq",           # DLQ naming (keep in sync with the broker)
+    telemetry=None,              # custom Telemetry
+    codec=None,                  # custom Codec for non-Evora messages (see CODECS.md)
 )
 ```
 
-### Handler Settings
+### Handler
 ```python
 @subscribe(
     MyEvent,
-    channel="custom.channel",    # Override default channel
-    retry="exponential",         # Or "constant", "custom"
-    max_attempts=5,              # Retry limit
-    dlq=True,                    # Enable DLQ routing
-    idempotency=IdempotencyPolicy(
-        mode="event_id",         # Dedup by event ID
-        ttl_seconds=86400,       # 24h
-    ),
+    channel="custom.channel",    # default: MyEvent.event_type()
+    max_attempts=5,              # attempts before the DLQ
+    dlq=True,                    # route failures to <channel>.dlq
+    idempotency=IdempotencyPolicy(mode="event_id", ttl_seconds=86400),
 )
 ```
+Retry delays are configured on the **broker** (`base_delay_ms`, `max_delay_ms`).
 
 ---
 
 ## 🔍 Monitoring
 
-### Redis Commands
-
+### Redis Streams
 ```bash
-# Stream info
 redis-cli XLEN users.events
 redis-cli XINFO GROUPS users.events
-
-# Consumer group lag
-redis-cli XINFO GROUPS users.events | grep last-delivered-id
 
 # Pending entries (PEL)
 redis-cli XPENDING users.events my-service
@@ -191,43 +220,55 @@ redis-cli XLEN users.events.dlq
 redis-cli XRANGE users.events.dlq - + COUNT 10
 
 # Retry queue (ZSET)
-redis-cli ZRANGE users.events.retry.z 0 -1 WITHSCORES
 redis-cli ZCARD users.events.retry.z
+redis-cli ZRANGE users.events.retry.z 0 -1 WITHSCORES
 
-# Idempotency keys
-redis-cli KEYS "evora:idempotency:*"
-redis-cli GET "evora:idempotency:my-handler:event-123"
+# Idempotency keys (RedisIdempotencyStore, prefix "evora:idem")
+redis-cli --scan --pattern "evora:idem:*" | head
+redis-cli TTL "evora:idem:<handler>:<event_id>"
 ```
 
-### Observability Hooks
+### RabbitMQ
+```bash
+rabbitmqctl list_queues name messages consumers
+rabbitmqctl list_queues name messages | grep -E '\.dlq|\.retry\.'
+```
+The management UI shows the same, and lets you inspect messages (use "Reject requeue true" so
+inspecting does not remove them).
+
+### Telemetry hooks
+
+Implement the `Telemetry` protocol (all arguments are keyword-only):
 
 ```python
-from evora.observability.telemetry import Telemetry
+class MyTelemetry:
+    def on_consume_start(self, *, service, event_type, handler, event_id, attempt, attrs):
+        return time.monotonic()                      # returned token is passed to on_consume_end
 
+    def on_consume_end(self, token, *, outcome, error=None):
+        # outcome: "success" | "retry" | "dlq" | "skip" | "error"
+        metrics.histogram("handler_seconds").observe(time.monotonic() - token)
+        metrics.counter(f"outcome_{outcome}").inc()
 
-class MyTelemetry(Telemetry):
-   def on_consume_start(self, event_type, handler, event_id, attrs):
-      # Log, create trace span, etc.
-      logger.info("consume.start", extra=attrs)
-      return (event_type, start_time)
+    def on_retry_scheduled(self, *, service, event_type, handler, event_id, attempt, next_attempt):
+        ...
 
-   def on_consume_end(self, token, outcome, error):
-      # Log, record metrics, close span
-      event_type, start_time = token
-      duration = time.time() - start_time
-
-      metrics.histogram("evora.duration").observe(duration)
-      metrics.counter(f"evora.outcome.{outcome}").inc()
+    def on_publish(self, *, service, event_type, channel):
+        ...
 
 
 app = App(..., telemetry=MyTelemetry())
 ```
 
+Built in: `SimpleMetricsTelemetry` (in-process counters) and OpenTelemetry
+(`evora_consume_total`, `evora_retry_total`, `evora_publish_total`,
+`evora_handler_duration_seconds`; `pip install "evora[otel]"`).
+
 ---
 
 ## 🐛 Debugging
 
-### Check Message Flow
+### Redis Streams
 ```bash
 # Watch Redis commands
 redis-cli MONITOR | grep -E "XADD|XREADGROUP|XACK|ZADD"
@@ -235,15 +276,8 @@ redis-cli MONITOR | grep -E "XADD|XREADGROUP|XACK|ZADD"
 # View stream messages
 redis-cli XRANGE users.events - + COUNT 10
 
-# View specific message
-redis-cli XRANGE users.events 1234567890-0 1234567890-0
-```
-
-### Inspect PEL Issues
-```bash
-# Find stuck messages
-redis-cli XPENDING users.events my-service - + 100 \
-  | awk '{if ($4 > 60000) print $0}'  # Idle > 60s
+# Find stuck messages (idle > 60 s)
+redis-cli XPENDING users.events my-service - + 100
 
 # Manual reclaim
 redis-cli XCLAIM users.events my-service my-consumer 60000 <msg_id>
@@ -252,22 +286,16 @@ redis-cli XCLAIM users.events my-service my-consumer 60000 <msg_id>
 redis-cli XACK users.events my-service <msg_id>
 ```
 
-### DLQ Analysis
-```bash
-# DLQ reasons
-redis-cli XRANGE users.events.dlq - + COUNT 100 \
-  | grep -o "reason:[^,]*" | sort | uniq -c
-
-# Recent poison messages
-redis-cli XRANGE users.events.dlq - + COUNT 10 \
-  | grep "reason:poison_message"
-```
+### RabbitMQ
+- Retries live in `<channel>.retry.<n>` queues and come back after their TTL.
+- Failed messages are in `<channel>.dlq`. They stay there until you replay or purge them.
+- A replayed message keeps its `a` (attempt) header. Reset it to `1` for a fresh retry budget.
 
 ---
 
 ## 🎯 Common Patterns
 
-### Fan-out (Multiple Handlers)
+### Fan-out (multiple handlers)
 ```python
 @subscribe(UserEvent, idempotency=IdempotencyPolicy(...))
 async def send_email(event: UserEvent, ctx):
@@ -277,88 +305,76 @@ async def send_email(event: UserEvent, ctx):
 async def update_analytics(event: UserEvent, ctx):
     await analytics.track(event.data.user_id)
 
-# Both handlers receive same event, independent processing
+# Both handlers receive the same event and are deduplicated independently
+# (idempotency is scoped per handler)
 ```
 
 ### Enrichment
 ```python
 @subscribe(UserEvent, idempotency=IdempotencyPolicy(...))
 async def enrich_and_forward(event: UserEvent, ctx):
-    # Fetch additional data
     user = await db.get_user(event.data.user_id)
-    
-    # Publish enriched event
     enriched = UserEnrichedEvent(
         data=UserEnrichedEvent.Data(
-            user_id=event.data.user_id,
-            name=user.name,
-            email=user.email,
+            user_id=event.data.user_id, name=user.name, email=user.email
         )
     )
     await app.publish(enriched)
 ```
 
-### Saga Orchestration
+### Saga steps
 ```python
 @subscribe(OrderPlacedEvent, idempotency=IdempotencyPolicy(...))
 async def start_order_saga(event: OrderPlacedEvent, ctx):
-    # Step 1: Reserve inventory
     await inventory_service.reserve(event.data.order_id)
     await app.publish(InventoryReservedEvent(...))
 
 @subscribe(InventoryReservedEvent, idempotency=IdempotencyPolicy(...))
 async def charge_payment(event: InventoryReservedEvent, ctx):
-    # Step 2: Charge payment
     await payment_service.charge(event.data.order_id)
     await app.publish(PaymentChargedEvent(...))
 
-# Idempotency skips duplicate deliveries of the same event (effectively-once)
+# Idempotency skips duplicate deliveries of the same event. Keep side effects
+# idempotent downstream too: the "seen" mark is written after the handler succeeds.
 ```
+
+### Reading messages Evora did not write
+Pass a `codec` to `App`. See [CODECS.md](CODECS.md).
 
 ---
 
-## 🚨 Troubleshooting
+## 🚨 Troubleshooting (short)
 
-### Messages Not Processing
-1. Check consumer is running: `ps aux | grep python`
-2. Check consumer group: `redis-cli XINFO GROUPS <stream>`
-3. Check PEL depth: `redis-cli XPENDING <stream> <group>`
-4. Check handler errors in logs
+### Messages not processing
+1. Is the consumer running and connected to the same broker, group and channel?
+2. Redis: `redis-cli XINFO GROUPS <stream>` and `XPENDING <stream> <group>`.
+   RabbitMQ: `rabbitmqctl list_queues name messages consumers`.
+3. Check handler errors in the logs.
 
-### High DLQ Rate
-1. Check DLQ messages: `redis-cli XRANGE <stream>.dlq - + COUNT 10`
-2. Look for `reason` field in DLQ messages
-3. Common causes:
-   - `poison_message`: Crashes/hangs
-   - `contract`: Invalid payload
-   - Handler exceptions: Business logic errors
+### High DLQ rate
+1. Inspect DLQ messages (`XRANGE <stream>.dlq - + COUNT 10`, or the RabbitMQ UI).
+2. Redis poison messages carry a `reason` field. Handler failures carry error details in the
+   envelope's `meta`.
+3. Common causes: invalid payloads (`ContractError`), business errors (`FatalError`), retries
+   exhausted, crashed or hung consumers.
 
-### PEL Growing
-1. Check for slow handlers (add timeouts)
-2. Check for crashed consumers (restart)
-3. Check poison detection config (lower `poison_idle_ms`)
-4. Manual reclaim if needed: `XCLAIM`
+### Idempotency not working
+1. Verify the handler has an `IdempotencyPolicy` and the app uses `strict=True`.
+2. Redis store: `redis-cli TTL "evora:idem:<handler>:<event_id>"`.
+3. Remember the event is marked after the handler succeeds, and dedup lasts for `ttl_seconds`.
 
-### Idempotency Not Working
-1. Check key exists: `redis-cli GET "evora:idempotency:<scope>:<event_id>"`
-2. Check TTL: `redis-cli TTL "evora:idempotency:<scope>:<event_id>"`
-3. Verify `IdempotencyPolicy` is set
-4. Verify `strict=True` in App
+See [TROUBLESHOOTING.md](TROUBLESHOOTING.md) for more.
 
 ---
 
 ## 📚 Examples
 
-- `examples/memory_ex.py` - Basic in-memory broker
-- `examples/redis_streams_idemp.py` - Redis with idempotency
-- `examples/redis_poison_demo.py` - Poison detection scenarios
+- `examples/memory_ex.py`: in-memory broker
+- `examples/redis_streams_idemp.py`: Redis with idempotency
+- `examples/redis_poison_demo.py`: poison detection scenarios
 
-Run:
 ```bash
-# Start Redis
 docker run -d -p 6379:6379 redis:7-alpine
-
-# Run example
 python examples/redis_poison_demo.py --consumer
 ```
 
@@ -366,49 +382,38 @@ python examples/redis_poison_demo.py --consumer
 
 ## 📖 Documentation
 
-- `docs/ARCHITECTURE.md` - System design
-- `docs/POISON_MESSAGE_HANDLING.md` - Poison detection deep dive
-- `docs/IMPLEMENTATION_STATUS.md` - Current features
-- `examples/README.md` - Hands-on tutorials
+- [README](../README.md): overview
+- [REDIS_STREAMS_API.md](REDIS_STREAMS_API.md) · [RABBITMQ_BROKER.md](RABBITMQ_BROKER.md)
+- [CODECS.md](CODECS.md) · [IDEMPOTENCY_STORES.md](IDEMPOTENCY_STORES.md)
+- [SCHEMA_GOVERNANCE.md](SCHEMA_GOVERNANCE.md) · [POISON_MESSAGE_HANDLING.md](POISON_MESSAGE_HANDLING.md)
+- [TROUBLESHOOTING.md](TROUBLESHOOTING.md) · [COMPARISON.md](COMPARISON.md)
+- [examples/README.md](../examples/README.md)
 
 ---
 
 ## 🎓 Best Practices
 
-1. **Always use strict mode** in production
-2. **Always set idempotency policy** on handlers
-3. **Classify errors correctly** (Retryable vs Fatal)
-4. **Monitor DLQ depth** and set alerts
-5. **Monitor PEL depth** for consumer health
-6. **Use partition keys** for ordering guarantees
-7. **Version your events** explicitly
-8. **Test crash scenarios** before production
-9. **Configure poison detection** for your workload
-10. **Log structured data** for debugging
+1. Keep **strict mode** on.
+2. Set an idempotency policy on every handler, and keep side effects idempotent downstream.
+3. Classify errors correctly (retryable vs fatal vs contract).
+4. Alert on **DLQ depth** and on queue/pending-list depth (Evora does not export these).
+5. Version events explicitly, and run `evora schema check` in CI.
+6. Don't rely on ordering with several consumers or across retries.
+7. Test crash scenarios before production (kill a consumer mid-message).
+8. Tune `poison_idle_ms` to be longer than your slowest handler (Redis).
+9. Log structured data, including the event id and attempt.
 
 ---
 
-## ⚡️ Performance Tips
+## ⚡️ Tuning
 
-1. **Increase batch_size** for high throughput
-2. **Run multiple consumers** for parallelism
-3. **Use shorter TTLs** for idempotency keys
-4. **Tune poison_idle_ms** to avoid false positives
-5. **Pipeline Redis commands** where possible
-6. **Use connection pooling** for Redis
-7. **Monitor handler duration** and optimize slow paths
+1. Increase `batch_size` (Redis) or `prefetch` (RabbitMQ) for throughput, within what your handlers can hold.
+2. Run several consumers for parallelism.
+3. Use shorter idempotency TTLs if memory matters, but longer than your redelivery window.
+4. Keep `poison_idle_ms` above your slowest handler to avoid false reclaims.
+5. Measure on your own workload: Evora has not been benchmarked.
 
 ---
 
-## 🔗 Quick Links
-
-- GitHub: [Coming soon]
-- Issues: [Coming soon]
-- Docs: `docs/`
-- Examples: `examples/`
-
----
-
-**Version:** 0.2.0 (Reliability Core)  
-**Status:** Production-Ready (Redis Backend)  
-**Last Updated:** March 1, 2026
+**Version:** 0.4.0 (Alpha)
+**Last updated:** see [CHANGELOG.md](../CHANGELOG.md)

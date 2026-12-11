@@ -131,7 +131,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Redis-free idempotency**: `InMemoryIdempotencyStore` and durable `SQLiteIdempotencyStore`
 - Failure-injection tests for RabbitMQ (consumer crash mid-message, durable retry after consumer loss)
 - RabbitMQ service container in CI
-- Docs: RabbitMQ broker, idempotency stores, comparison with FastStream and Celery
+- Docs: RabbitMQ broker, idempotency stores, comparison with FastStream and Celery; README, QUICK_REFERENCE, POISON_MESSAGE_HANDLING, REDIS_STREAMS_API, TROUBLESHOOTING, CONTRIBUTING and examples README corrected against the code (DLQ fields, idempotency key prefix `evora:idem`, no background poison checker, removed unmeasured performance numbers)
 
 ### Changed
 - README and docstrings no longer claim "exactly-once"; Evora provides at-least-once delivery

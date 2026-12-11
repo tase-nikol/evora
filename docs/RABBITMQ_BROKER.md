@@ -98,7 +98,7 @@ When a handler fails with a retryable error and attempts remain, the runtime cal
 4. When the TTL expires, RabbitMQ dead-letters the message through the exchange back to
    `<channel>`, where it is consumed again with the incremented attempt number.
 
-With the defaults, delays are 500 ms, 1 s, 2 s, 4 s, ... up to 30 s.
+With the defaults, delays are 1 s, 2 s, 4 s, ... up to 30 s. The Redis Streams broker starts one step earlier (500 ms, 1 s, 2 s, ...) because it computes the delay from the attempt that just failed, while RabbitMQ uses the next attempt number.
 
 The retry is durable: scheduled retries live in RabbitMQ, not in process memory, so they survive
 consumer restarts. The `message_id` is preserved across retries, which keeps idempotency checks

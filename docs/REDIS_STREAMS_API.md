@@ -15,7 +15,7 @@
 ```python
 @dataclass
 class RedisStreamsBroker:
-    """Production-grade message broker using Redis Streams."""
+    """Message broker using Redis Streams (consumer groups, ZSET retries, DLQ)."""
 ```
 
 ### Constructor Parameters
@@ -474,60 +474,28 @@ Messages in DLQ streams contain:
 
 ## Error Handling
 
-### RetryableError
+The broker does **not** classify exceptions. `RetryableError`, `FatalError` and `ContractError` are interpreted by `App` (see [Poison message handling](POISON_MESSAGE_HANDLING.md)):
 
-Indicates a transient failure that should be retried.
+| Raised by handler | What `App` does through the broker |
+|---|---|
+| `RetryableError` (or any unknown exception) | `schedule_retry()` until the handler's `max_attempts` is reached, then publish to `<channel>.dlq` |
+| `FatalError` / `ContractError` | Publish to `<channel>.dlq` immediately |
 
-```python
-from evora.errors import RetryableError
+The retry limit is the handler's `RetryPolicy.max_attempts`, not `poison_max_deliveries`.
 
-raise RetryableError("Database connection timeout")
-```
+### Broker safety net
 
-**Behavior**:
-- Message scheduled for retry with exponential backoff
-- Original message ACKed from stream
-- Retry state persists in Redis ZSET
-- After `poison_max_deliveries` attempts → DLQ
+If the callback passed to `run_consumer()` itself raises (normally `App` catches everything, so this indicates a bug), the broker writes the entry to the DLQ and ACKs it:
 
----
-
-### FatalError
-
-Indicates a permanent failure that should not be retried.
-
-```python
-from evora.errors import FatalError
-
-raise FatalError("Invalid email format")
-```
-
-**Behavior**:
-- Message immediately sent to DLQ
-- Original message ACKed from stream
-- No retry attempted
-
----
-
-### Unhandled Exceptions
-
-Any exception not caught by handler triggers broker safety net:
-
-```python
-raise ValueError("Unexpected crash")
-```
-
-**Behavior**:
-- Message sent to DLQ with exception details
-- Original message ACKed
-- Error logged with full traceback
-
-**DLQ Entry**:
 ```
 reason: 'broker_handler_exception'
 error: 'ValueError'
 message: 'Unexpected crash'
 ```
+
+### Caveat: consumer group starts at `$`
+
+The consumer group is created at `$` (only new entries). On a fresh stream, a message published **before** the group exists is never delivered to that group. Start consumers before publishing in tests and in first-time deployments.
 
 ---
 
@@ -599,26 +567,14 @@ message: 'Unexpected crash'
 
 ---
 
-## Performance Characteristics
+## Performance
 
-### Throughput
+No benchmarks are published for Evora yet. Throughput depends on your handler, Redis latency and `batch_size`. Measure with your own workload before relying on any number.
 
-- **Single Consumer**: 10,000-50,000 msg/s (depends on handler complexity)
-- **Multiple Consumers**: Linear scaling with consumer count
-- **Batch Processing**: Up to `batch_size` messages per iteration
+Behaviour that is deterministic:
 
-### Latency
-
-- **Normal Processing**: Sub-millisecond to milliseconds (depends on handler)
-- **Retry Delay Accuracy**: ±500ms (scheduler polling interval)
-- **Poison Detection**: Within `poison_idle_ms` (default 60s)
-
-### Resource Usage
-
-- **CPU**: Low (blocking reads, not tight loops)
-- **Memory**: Minimal (no in-memory buffers)
-- **Redis Memory**: ~1KB per message in stream + retry queue
-- **Network**: Batch reads reduce round trips
+- Retry timing resolution is the scheduler's polling interval, so delays are approximate.
+- A crashed consumer's messages are reclaimed after `poison_idle_ms` (default 60 s).
 
 ---
 
