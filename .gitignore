@@ -100,3 +100,5 @@ coverage.xml
 # Jupyter (if experimenting)
 # -----------------------------
 .ipynb_checkpoints/
+
+_site/
