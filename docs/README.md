@@ -15,6 +15,15 @@ API cheat sheet with common patterns and code snippets. Your go-to for syntax an
 ### [REDIS_STREAMS_API.md](REDIS_STREAMS_API.md)
 Complete API reference for the Redis Streams broker including all configuration options, methods, and message formats.
 
+### [RABBITMQ_BROKER.md](RABBITMQ_BROKER.md)
+API reference for the RabbitMQ broker: topology, durable retry queues, DLQ behaviour and testing.
+
+### [IDEMPOTENCY_STORES.md](IDEMPOTENCY_STORES.md)
+Built-in idempotency stores (in-memory, SQLite, Redis) and how to write your own.
+
+### [COMPARISON.md](COMPARISON.md)
+Evora compared with FastStream and Celery, and when to choose each.
+
 ### [TROUBLESHOOTING.md](TROUBLESHOOTING.md)
 Diagnostic guide for common issues with step-by-step solutions and Redis commands.
 
@@ -37,6 +46,9 @@ Complete guide to the Schema Governance CLI for managing event schema evolution,
 
 **Want Redis details?**
 → Read [REDIS_STREAMS_API.md](REDIS_STREAMS_API.md)
+
+**Using RabbitMQ?**
+→ Read [RABBITMQ_BROKER.md](RABBITMQ_BROKER.md)
 
 **Managing schema evolution?**
 → Check [SCHEMA_GOVERNANCE.md](SCHEMA_GOVERNANCE.md)

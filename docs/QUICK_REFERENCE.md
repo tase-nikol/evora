@@ -312,7 +312,7 @@ async def charge_payment(event: InventoryReservedEvent, ctx):
     await payment_service.charge(event.data.order_id)
     await app.publish(PaymentChargedEvent(...))
 
-# Idempotency ensures each step runs exactly once
+# Idempotency skips duplicate deliveries of the same event (effectively-once)
 ```
 
 ---

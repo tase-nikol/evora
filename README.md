@@ -22,7 +22,7 @@ Most event-driven systems fail in production because:
 - ❌ Failed messages disappear into the void
 - ❌ Consumer crashes leave messages stuck forever
 - ❌ Schema changes break everything silently
-- ❌ No one knows what "exactly-once" actually means
+- ❌ No one knows what "exactly-once" really means (spoiler: it is at-least-once delivery plus deduplication)
 
 ### The Solution
 
@@ -52,6 +52,7 @@ Evora consists of three layers:
 ┌──────────────────▼──────────────────────────┐
 │           Broker Layer                      │
 │  • Redis Streams (production)               │
+│  • RabbitMQ (aio-pika)                      │
 │  • Durable retry scheduler                  │
 │  • Poison message detector                  │
 │  • Consumer group coordination              │
@@ -69,7 +70,7 @@ Evora consists of three layers:
 **Key Components:**
 - **`evora.core`**: Event contracts, envelopes, registry
 - **`evora.app`**: Application runtime, handler registry, `@subscribe` decorator
-- **`evora.brokers`**: Broker implementations (Redis, Memory)
+- **`evora.brokers`**: Broker implementations (Redis, RabbitMQ, Memory)
 - **`evora.runtime`**: Retry policies, execution logic
 - **`evora.idempotency`**: Deduplication interfaces and Redis store
 - **`evora.errors`**: Error classification (Retryable/Fatal/Contract)
@@ -84,6 +85,9 @@ Evora consists of three layers:
 
 ```bash
 pip install redis pydantic anyio
+
+# Optional: RabbitMQ broker (see docs/RABBITMQ_BROKER.md)
+pip install "evora[rabbitmq]"
 ```
 
 ### Your First Event Handler
@@ -123,7 +127,7 @@ class UserRegisteredEvent(Event):
 async def send_welcome_email(event: UserRegisteredEvent, ctx):
     """
     This handler will:
-    - Run exactly once (idempotency)
+    - Be deduplicated by event ID (effectively-once processing)
     - Retry up to 5 times on transient failures
     - Go to DLQ if all retries fail
     - Survive consumer crashes (poison detection)
@@ -177,7 +181,7 @@ async def register_user(user_data):
 ```
 
 That's it! You now have:
-- ✅ Guaranteed exactly-once processing
+- ✅ Deduplicated processing (at-least-once delivery + idempotency)
 - ✅ Automatic retry with exponential backoff
 - ✅ Poison message detection
 - ✅ Structured DLQ for failures
@@ -321,7 +325,7 @@ Background Poison Checker (every 10s):
     ),
 )
 async def charge_customer(event: PaymentEvent, ctx):
-    # This will run EXACTLY ONCE per event ID
+    # Duplicate deliveries of the same event ID are skipped (within the TTL)
     # Even if:
     # - Message is redelivered
     # - Consumer crashes and restarts
@@ -337,7 +341,16 @@ Redis SET:
   TTL: 86400 seconds
 ```
 
-**Result:** Financial-grade exactly-once guarantees.
+**Result:** Duplicate deliveries are skipped, giving *effectively-once* processing.
+
+> **Be precise about "exactly-once".** No broker gives true exactly-once delivery. Evora provides
+> at-least-once delivery plus deduplication by event ID. Two gaps remain, so design handlers
+> accordingly:
+> - The event is marked as seen **after** the handler succeeds. A crash between the side effect
+>   and the mark causes the handler to run again, so side effects such as payments should also
+>   be idempotent downstream (for example, pass the event ID as an idempotency key to the
+>   payment provider).
+> - Deduplication lasts for `ttl_seconds`. A duplicate arriving later is processed again.
 
 ---
 
@@ -555,7 +568,7 @@ evora schema check old.json new.py:Event --format json
 | Property | Mechanism | Crash-Safe? |
 |----------|-----------|-------------|
 | **At-least-once delivery** | Consumer groups + XACK | ✅ |
-| **Exactly-once processing** | Idempotency store | ✅ |
+| **Effectively-once processing** (dedupe by event ID, within TTL) | Idempotency store | ✅ (see caveats above) |
 | **Ordered processing** | Partition keys | ✅ |
 | **Durable retry** | ZSET delay queue | ✅ |
 | **Exponential backoff** | Computed delay | ✅ |
@@ -589,7 +602,7 @@ evora schema check old.json new.py:Event --format json
 ```python
 # Command side publishes events
 # Query side builds read models
-# Guaranteed exactly-once updates
+# Duplicate deliveries are skipped (effectively-once updates)
 # Crash-safe processing
 ```
 
