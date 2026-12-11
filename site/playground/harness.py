@@ -37,7 +37,8 @@ class Run:
         self.last = time.monotonic()
 
     def emit(self, kind: str, **kw) -> None:
-        EMIT(json.dumps({"t": kind, "ms": int((time.monotonic() - self.t0) * 1000), **kw}, default=str))
+        ms = int((time.monotonic() - self.t0) * 1000)
+        EMIT(json.dumps({"t": kind, "ms": ms, **kw}, default=str))
 
 
 def _peek(raw: bytes) -> dict:
@@ -75,7 +76,10 @@ class PlayBroker(MemoryBroker):
             )
         else:
             self.originals.append((channel, value, key, dict(headers or {})))
-            self.run.emit("publish", channel=channel, event=env.get("type"), id=env.get("id"), data=env.get("data"))
+            self.run.emit(
+                "publish", channel=channel, event=env.get("type"), id=env.get("id"),
+                data=env.get("data"),
+            )
         await super().publish(channel, value=value, key=key, headers=headers)
 
     async def schedule_retry(self, *, msg, raw_value, headers, attempt, error_type, error_message):
@@ -86,14 +90,18 @@ class PlayBroker(MemoryBroker):
         self.run.touch()
         self.run.emit(
             "retry", event=env.get("type"), id=env.get("id"), attempt=attempt,
-            next_attempt=attempt + 1, delay_ms=int(delay * 1000), error=f"{error_type}: {error_message}",
+            next_attempt=attempt + 1, delay_ms=int(delay * 1000),
+            error=f"{error_type}: {error_message}",
         )
 
         async def later() -> None:
             try:
                 await anyio.sleep(delay)
                 await self._queues[msg.channel].send(
-                    Message(channel=msg.channel, value=raw_value, headers=headers, key=msg.key, attempt=attempt + 1)
+                    Message(
+                        channel=msg.channel, value=raw_value, headers=headers,
+                        key=msg.key, attempt=attempt + 1,
+                    )
                 )
             finally:
                 self.pending_retries -= 1
@@ -105,7 +113,11 @@ class PlayBroker(MemoryBroker):
         async with anyio.create_task_group() as tg:
             self._tg = tg
             self.ready.set()
-            tg.start_soon(lambda: MemoryBroker.run_consumer(self, channels, handler, consumer_name=consumer_name))
+            tg.start_soon(
+                lambda: MemoryBroker.run_consumer(
+                    self, channels, handler, consumer_name=consumer_name
+                )
+            )
 
 
 class PlayTelemetry:
@@ -125,7 +137,10 @@ class PlayTelemetry:
         attempt = r.delivery.get(event_id, 1)
         r.inflight += 1
         r.touch()
-        r.emit("start", event=event_type, id=event_id, handler=handler.rsplit(".", 1)[-1], attempt=attempt)
+        r.emit(
+            "start", event=event_type, id=event_id,
+            handler=handler.rsplit(".", 1)[-1], attempt=attempt,
+        )
         return (event_id, handler, event_type, time.monotonic(), attempt)
 
     def on_consume_end(self, token, *, outcome, error=None):
@@ -134,7 +149,8 @@ class PlayTelemetry:
         r.inflight -= 1
         r.touch()
         r.emit(
-            "end", outcome=outcome, event=event_type, id=event_id, handler=handler.rsplit(".", 1)[-1],
+            "end", outcome=outcome, event=event_type, id=event_id,
+            handler=handler.rsplit(".", 1)[-1],
             attempt=attempt,
             took_ms=int((time.monotonic() - t) * 1000),
             error=None if error is None else f"{type(error).__name__}: {error}",
@@ -163,7 +179,7 @@ class Play:
 
 def _clean_tb() -> str:
     lines = traceback.format_exc().splitlines()
-    keep = [i for i, l in enumerate(lines) if 'File "playground.py"' in l]
+    keep = [i for i, line in enumerate(lines) if 'File "playground.py"' in line]
     if not keep:
         return "\n".join(lines[-3:])
     return "\n".join([lines[0]] + lines[keep[0]:])
@@ -186,7 +202,10 @@ async def _run(code: str, r: Run) -> None:
         return
     scenario = ns.get("scenario")
     if not callable(scenario):
-        r.emit("error", where="code", text="Define `async def scenario(app, play):` that publishes your events.")
+        r.emit(
+            "error", where="code",
+            text="Define `async def scenario(app, play):` that publishes your events.",
+        )
         return
 
     seen, handlers = set(), []

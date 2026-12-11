@@ -14,7 +14,8 @@ FILES = [
     "evora/__init__.py", "evora/app.py", "evora/codec.py", "evora/core.py",
     "evora/errors.py", "evora/runtime.py",
     "evora/brokers/__init__.py", "evora/brokers/base.py", "evora/brokers/memory.py",
-    "evora/idempotency/__init__.py", "evora/idempotency/base.py", "evora/idempotency/memory_store.py",
+    "evora/idempotency/__init__.py", "evora/idempotency/base.py",
+    "evora/idempotency/memory_store.py",
     "evora/observability/__init__.py", "evora/observability/telemetry.py",
     "evora/observability/telemetry_simple.py",
 ]
