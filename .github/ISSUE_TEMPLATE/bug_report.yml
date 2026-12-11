@@ -1,0 +1,47 @@
+name: Bug report
+description: Something does not work as documented
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting. Please do not include secrets, credentials or personal data.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: What did you expect, and what did you get instead?
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Steps to reproduce
+      description: A minimal handler and event that shows the problem is ideal.
+      render: python
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Evora version
+      placeholder: "0.4.0"
+    validations:
+      required: true
+  - type: dropdown
+    id: broker
+    attributes:
+      label: Broker
+      options: [Redis Streams, RabbitMQ, Memory, Other]
+    validations:
+      required: true
+  - type: input
+    id: env
+    attributes:
+      label: Python and broker versions
+      placeholder: "Python 3.12, Redis 7.2 / RabbitMQ 3.13"
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs or traceback
+      render: text
