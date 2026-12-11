@@ -3,7 +3,7 @@ name: Website
 on:
   push:
     branches: [main]
-    paths: ["site/**", "docs/**", "mkdocs.yml", "hooks/**", ".github/workflows/pages.yml"]
+    paths: ["site/**", "docs/**", "mkdocs.yml", "hooks/**", "evora/**", "scripts/build_playground_bundle.py", ".github/workflows/pages.yml"]
   workflow_dispatch:
 
 permissions:
@@ -27,7 +27,9 @@ jobs:
       - name: Build documentation
         run: mkdocs build
       - name: Add landing page
-        run: cp -r site/. _site/
+        run: |
+          cp -r site/. _site/
+          python scripts/build_playground_bundle.py _site
       - uses: actions/upload-pages-artifact@v3
         with:
           path: _site

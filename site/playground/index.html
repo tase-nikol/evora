@@ -1,0 +1,509 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Playground — Evora</title>
+<meta name="description" content="Run real Evora code in your browser: publish events, watch retries, dead-lettering and idempotency happen live.">
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='8' fill='%234f46e5'/><path d='M10 9h12v3H14v3h7v3h-7v3h8v3H10z' fill='white'/></svg>">
+<style>
+:root{
+  --bg:#ffffff;--bg2:#f6f7fb;--fg:#0f172a;--muted:#475569;--line:#e2e8f0;
+  --brand:#4f46e5;--brand2:#7c3aed;--code-bg:#0b1020;--code-fg:#e6e9f5;
+  --ok:#15803d;--ok-bg:#dcfce7;--retry:#a16207;--retry-bg:#fef3c7;--dlq:#b91c1c;--dlq-bg:#fee2e2;
+  --info:#1d4ed8;--info-bg:#dbeafe;--skip:#475569;--skip-bg:#e2e8f0;
+  --radius:14px;
+}
+@media (prefers-color-scheme:dark){
+  :root{--bg:#0a0d18;--bg2:#10142a;--fg:#e8ebf7;--muted:#9aa4c2;--line:#222a4a;--code-bg:#070a14;
+  --ok:#86efac;--ok-bg:#12301d;--retry:#fcd34d;--retry-bg:#33280a;--dlq:#fca5a5;--dlq-bg:#3a1616;
+  --info:#93c5fd;--info-bg:#14264a;--skip:#cbd5e1;--skip-bg:#252c46}
+}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--fg);
+  font:15px/1.55 ui-sans-serif,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;-webkit-font-smoothing:antialiased}
+a{color:var(--brand);text-decoration:none}a:hover{text-decoration:underline}
+code,pre,textarea{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+.wrap{max-width:1280px;margin:0 auto;padding:0 24px}
+header.nav{position:sticky;top:0;z-index:10;backdrop-filter:blur(10px);
+  background:color-mix(in srgb,var(--bg) 82%,transparent);border-bottom:1px solid var(--line)}
+header.nav .wrap{display:flex;align-items:center;justify-content:space-between;height:60px}
+.logo{font-weight:800;font-size:20px;letter-spacing:-.02em;color:var(--fg)}
+.logo span{background:linear-gradient(90deg,var(--brand),var(--brand2));-webkit-background-clip:text;background-clip:text;color:transparent}
+nav a{margin-left:22px;color:var(--muted)}nav a:hover{color:var(--fg);text-decoration:none}
+nav a[aria-current]{color:var(--fg);font-weight:600}
+h1{font-size:clamp(26px,4vw,36px);letter-spacing:-.02em;margin:32px 0 6px}
+.lead{color:var(--muted);max-width:760px;margin:0 0 20px}
+.bar{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:14px}
+select,button{font:inherit;color:var(--fg);background:var(--bg);border:1px solid var(--line);border-radius:10px;padding:8px 12px}
+button{cursor:pointer;font-weight:600}
+button:hover:not(:disabled){border-color:var(--brand)}
+button:disabled{opacity:.5;cursor:not-allowed}
+button.primary{background:linear-gradient(90deg,var(--brand),var(--brand2));color:#fff;border-color:transparent}
+:focus-visible{outline:2px solid var(--brand);outline-offset:2px}
+#status{color:var(--muted);font-size:14px;margin-left:auto}
+.layout{display:grid;gap:18px;grid-template-columns:minmax(0,1fr) minmax(0,1fr)}
+@media(max-width:980px){.layout{grid-template-columns:1fr}}
+.panel{border:1px solid var(--line);border-radius:var(--radius);overflow:hidden;background:var(--bg);display:flex;flex-direction:column;min-width:0}
+.panel>h2{margin:0;font-size:13px;text-transform:uppercase;letter-spacing:.05em;color:var(--muted);
+  background:var(--bg2);padding:10px 14px;border-bottom:1px solid var(--line);display:flex;justify-content:space-between;gap:8px}
+.panel>h2 span{text-transform:none;letter-spacing:0;font-weight:400}
+textarea#code{flex:1;min-height:560px;width:100%;border:0;resize:vertical;background:var(--code-bg);color:var(--code-fg);
+  padding:16px;font-size:13.5px;line-height:1.6;tab-size:4;white-space:pre;overflow:auto}
+.counters{display:flex;gap:8px;flex-wrap:wrap;padding:10px 14px;border-bottom:1px solid var(--line)}
+.chip{font-size:12.5px;font-weight:600;padding:2px 10px;border-radius:999px;border:1px solid transparent}
+.chip b{font-variant-numeric:tabular-nums}
+.c-pub,.t-publish{background:var(--info-bg);color:var(--info)}
+.c-ok,.t-success{background:var(--ok-bg);color:var(--ok)}
+.c-retry,.t-retry{background:var(--retry-bg);color:var(--retry)}
+.c-dlq,.t-dlq,.t-error{background:var(--dlq-bg);color:var(--dlq)}
+.c-skip,.t-skip,.t-start{background:var(--skip-bg);color:var(--skip)}
+#timeline{list-style:none;margin:0;padding:0;height:330px;overflow:auto;font-size:13.5px}
+#timeline li{display:grid;grid-template-columns:86px 78px 1fr;gap:10px;padding:6px 14px;border-bottom:1px solid var(--line);align-items:baseline}
+#timeline li.empty{display:block;color:var(--muted);padding:18px 14px}
+.ms{color:var(--muted);font-variant-numeric:tabular-nums;text-align:right;white-space:nowrap}
+.tag{font-size:11.5px;font-weight:700;text-transform:uppercase;letter-spacing:.04em;text-align:center;padding:1px 6px;border-radius:6px}
+.what code{font-size:12.5px}
+.what .err{color:var(--dlq)}
+.what small{color:var(--muted)}
+.tabs2{display:grid;grid-template-columns:1fr 1fr;gap:0}
+@media(max-width:700px){.tabs2{grid-template-columns:1fr}}
+.sub{min-width:0}
+.sub+.sub{border-left:1px solid var(--line)}
+@media(max-width:700px){.sub+.sub{border-left:0;border-top:1px solid var(--line)}}
+.sub h3{margin:0;font-size:12.5px;text-transform:uppercase;letter-spacing:.05em;color:var(--muted);padding:8px 14px;border-bottom:1px solid var(--line);background:var(--bg2)}
+pre.out{margin:0;padding:12px 14px;height:190px;overflow:auto;font-size:12.5px;line-height:1.5;background:var(--code-bg);color:var(--code-fg);white-space:pre-wrap;word-break:break-word}
+pre.out .e{color:#fca5a5}
+#dlq{height:190px;overflow:auto;padding:0;margin:0;list-style:none;font-size:12.5px}
+#dlq li{padding:8px 14px;border-bottom:1px solid var(--line)}
+#dlq li.empty{color:var(--muted)}
+#dlq pre{margin:4px 0 0;font-size:12px;color:var(--muted);white-space:pre-wrap}
+.legend{margin:18px 0 8px;color:var(--muted);font-size:14px}
+.note{margin:12px 0 60px;color:var(--muted);font-size:14px;border-left:3px solid var(--line);padding-left:14px}
+footer{padding:28px 0;color:var(--muted);font-size:14px;border-top:1px solid var(--line)}
+.sr{position:absolute;left:-9999px}
+</style>
+</head>
+<body>
+<header class="nav">
+  <div class="wrap">
+    <a class="logo" href="../"><span>Evora</span></a>
+    <nav>
+      <a href="../#why">Why</a>
+      <a href="../docs/">Docs</a>
+      <a href="./" aria-current="page">Playground</a>
+      <a href="https://github.com/tase-nikol/evora">GitHub</a>
+    </nav>
+  </div>
+</header>
+
+<main class="wrap">
+  <h1>Playground</h1>
+  <p class="lead">This runs the real Evora package in your browser (Python via WebAssembly) on an in-memory broker. Pick an example, edit the code, press <strong>Run</strong>, and watch every publish, attempt, retry, skip and dead-letter as it happens. Nothing leaves your machine.</p>
+
+  <noscript><p>The playground needs JavaScript and WebAssembly.</p></noscript>
+
+  <div class="bar">
+    <label for="preset" class="sr">Example</label>
+    <select id="preset" aria-label="Example"></select>
+    <button id="run" class="primary" disabled>▶ Run</button>
+    <button id="stop" disabled>■ Stop</button>
+    <button id="reset">Reset example</button>
+    <span id="status" role="status" aria-live="polite">Starting…</span>
+  </div>
+
+  <div class="layout">
+    <section class="panel" aria-label="Code">
+      <h2>Your code <span>Python · edit freely</span></h2>
+      <textarea id="code" spellcheck="false" autocapitalize="off" autocomplete="off" aria-label="Python code"></textarea>
+    </section>
+
+    <section class="panel" aria-label="Results">
+      <h2>Live timeline <span id="elapsed"></span></h2>
+      <div class="counters" id="counters" aria-label="Totals">
+        <span class="chip c-pub">published <b id="n-pub">0</b></span>
+        <span class="chip c-ok">succeeded <b id="n-ok">0</b></span>
+        <span class="chip c-retry">retries <b id="n-retry">0</b></span>
+        <span class="chip c-skip">deduplicated <b id="n-skip">0</b></span>
+        <span class="chip c-dlq">dead-lettered <b id="n-dlq">0</b></span>
+      </div>
+      <ol id="timeline" aria-label="Event timeline"><li class="empty">Press Run to see what happens.</li></ol>
+      <div class="tabs2">
+        <div class="sub"><h3>Dead letter queue</h3><ul id="dlq"><li class="empty">Empty</li></ul></div>
+        <div class="sub"><h3>Console (print output &amp; errors)</h3><pre class="out" id="console"></pre></div>
+      </div>
+    </section>
+  </div>
+
+  <p class="legend">Your file defines events, handlers decorated with <code>@subscribe(...)</code>, and an <code>async def scenario(app, play)</code> that publishes. <code>play.sleep(s)</code> waits and <code>play.redeliver()</code> sends the last message again, like a broker redelivering after a lost ack.</p>
+  <p class="note">The playground uses the in-memory broker with a small helper that retries after 0.3 s × 2<sup>n</sup>. Redis Streams and RabbitMQ add durability, crash recovery and their own retry timing, so exact delays differ there. See <a href="../docs/">the docs</a> for the real brokers, or run the same handlers locally with <code>pip install evora</code>.</p>
+</main>
+
+<footer>
+  <div class="wrap"><a href="https://github.com/tase-nikol/evora">GitHub</a> · <a href="https://pypi.org/project/evora/">PyPI</a> · <a href="../docs/">Documentation</a></div>
+</footer>
+
+<script>
+"use strict";
+const PRESETS = {
+"hello": {
+  name: "1 · Hello, Evora (publish and handle)",
+  code: `from pydantic import BaseModel
+from evora import Event, subscribe, IdempotencyPolicy
+
+
+class UserCreated(Event):
+    __version__ = 1  # explicit version: required in strict mode
+
+    class Data(BaseModel):
+        user_id: int
+        email: str
+
+    data: Data
+
+    @classmethod
+    def event_type(cls):
+        return "users.created"
+
+
+# idempotency policy: required in strict mode
+@subscribe(UserCreated, idempotency=IdempotencyPolicy())
+async def send_welcome_email(event: UserCreated, ctx):
+    print(f"welcome e-mail sent to {event.data.email}")
+
+
+async def scenario(app, play):
+    await app.publish(UserCreated(data=UserCreated.Data(user_id=1, email="ada@example.com")))
+    await app.publish(UserCreated(data=UserCreated.Data(user_id=2, email="alan@example.com")))
+`},
+"retry": {
+  name: "2 · Retries with backoff, then the DLQ",
+  code: `from pydantic import BaseModel
+from evora import Event, subscribe, IdempotencyPolicy, RetryableError
+
+
+class PaymentRequested(Event):
+    __version__ = 1
+
+    class Data(BaseModel):
+        order_id: int
+
+    data: Data
+
+    @classmethod
+    def event_type(cls):
+        return "payments.requested"
+
+
+@subscribe(
+    PaymentRequested,
+    retry="exponential",
+    max_attempts=4,          # 1 try + 3 retries
+    dlq=True,                # park it when attempts run out
+    idempotency=IdempotencyPolicy(),
+)
+async def charge_card(event: PaymentRequested, ctx):
+    order = event.data.order_id
+    attempt = ctx.envelope.meta["attempt"]
+    print(f"charging order {order} (attempt {attempt})")
+
+    if order == 1 and attempt < 3:
+        raise RetryableError("gateway timeout")   # works on the 3rd attempt
+    if order == 2:
+        raise RetryableError("card service down")  # never recovers
+
+
+async def scenario(app, play):
+    for order_id in (1, 2, 3):
+        await app.publish(PaymentRequested(data=PaymentRequested.Data(order_id=order_id)))
+`},
+"errors": {
+  name: "3 · Error classes decide what happens",
+  code: `from pydantic import BaseModel
+from evora import (Event, subscribe, IdempotencyPolicy,
+                   RetryableError, FatalError, ContractError)
+
+
+class OrderPlaced(Event):
+    __version__ = 1
+
+    class Data(BaseModel):
+        order_id: int
+
+    data: Data
+
+    @classmethod
+    def event_type(cls):
+        return "orders.placed"
+
+
+@subscribe(OrderPlaced, max_attempts=3, idempotency=IdempotencyPolicy())
+async def fulfil(event: OrderPlaced, ctx):
+    n = event.data.order_id
+    if n == 1:
+        raise RetryableError("warehouse busy")     # retried, then DLQ
+    if n == 2:
+        raise FatalError("item discontinued")       # straight to the DLQ
+    if n == 3:
+        raise ContractError("missing address")      # straight to the DLQ
+    if n == 4:
+        raise ValueError("unexpected bug")          # unknown: retried like retryable
+    print(f"order {n} fulfilled")
+
+
+async def scenario(app, play):
+    for n in (1, 2, 3, 4, 5):
+        await app.publish(OrderPlaced(data=OrderPlaced.Data(order_id=n)))
+`},
+"idem": {
+  name: "4 · Idempotency: duplicate deliveries",
+  code: `from pydantic import BaseModel
+from evora import Event, subscribe, IdempotencyPolicy
+
+charged = []
+
+
+class InvoiceIssued(Event):
+    __version__ = 1
+
+    class Data(BaseModel):
+        invoice: str
+        amount_eur: float
+
+    data: Data
+
+    @classmethod
+    def event_type(cls):
+        return "invoices.issued"
+
+
+@subscribe(InvoiceIssued, idempotency=IdempotencyPolicy(ttl_seconds=3600))
+async def charge(event: InvoiceIssued, ctx):
+    charged.append(event.data.invoice)
+    print(f"charging {event.data.amount_eur:.2f} EUR for {event.data.invoice}")
+
+
+async def scenario(app, play):
+    await app.publish(InvoiceIssued(data=InvoiceIssued.Data(invoice="INV-1001", amount_eur=49.9)))
+    await play.sleep(0.3)        # let the first delivery finish (it is marked seen on success)
+
+    await play.redeliver()       # the broker delivers the same message again...
+    await play.redeliver()       # ...and again
+    await play.sleep(0.3)
+
+    print(f"handler body ran {len(charged)} time(s) for 3 deliveries")
+`},
+"fanout": {
+  name: "5 · Two handlers for one event",
+  code: `from pydantic import BaseModel
+from evora import Event, subscribe, IdempotencyPolicy, RetryableError
+
+
+class ProductUpdated(Event):
+    __version__ = 1
+
+    class Data(BaseModel):
+        sku: str
+
+    data: Data
+
+    @classmethod
+    def event_type(cls):
+        return "products.updated"
+
+
+@subscribe(ProductUpdated, idempotency=IdempotencyPolicy())
+async def refresh_cache(event: ProductUpdated, ctx):
+    print(f"cache refreshed for {event.data.sku}")
+
+
+@subscribe(ProductUpdated, max_attempts=3, idempotency=IdempotencyPolicy())
+async def update_search_index(event: ProductUpdated, ctx):
+    if ctx.envelope.meta["attempt"] < 2:
+        raise RetryableError("search cluster unavailable")
+    print(f"search index updated for {event.data.sku}")
+
+
+# A retry re-delivers the message to both handlers. refresh_cache already
+# succeeded, so idempotency skips it instead of running its side effect twice.
+async def scenario(app, play):
+    await app.publish(ProductUpdated(data=ProductUpdated.Data(sku="SKU-42")))
+`},
+"strict": {
+  name: "6 · Strict mode: a startup error",
+  code: `from pydantic import BaseModel
+from evora import Event, subscribe
+
+
+class UserCreated(Event):
+    __version__ = 1
+
+    class Data(BaseModel):
+        user_id: int
+
+    data: Data
+
+    @classmethod
+    def event_type(cls):
+        return "users.created"
+
+
+# No idempotency policy: Evora refuses to register this handler.
+# Add  idempotency=IdempotencyPolicy()  (and import it) to fix it.
+@subscribe(UserCreated)
+async def handler(event: UserCreated, ctx):
+    print("never reached")
+
+
+async def scenario(app, play):
+    await app.publish(UserCreated(data=UserCreated.Data(user_id=1)))
+`}
+};
+
+const $ = (id) => document.getElementById(id);
+const code = $("code"), timeline = $("timeline"), dlq = $("dlq"), cons = $("console");
+const runBtn = $("run"), stopBtn = $("stop"), statusEl = $("status");
+let worker = null, ready = false, running = false, watchdog = null, counters, cache = {};
+
+for (const [k, p] of Object.entries(PRESETS)) {
+  const o = document.createElement("option"); o.value = k; o.textContent = p.name; $("preset").append(o);
+}
+const initial = (location.hash || "").slice(1);
+if (PRESETS[initial]) $("preset").value = initial;
+
+function loadPreset() {
+  const k = $("preset").value;
+  code.value = cache[k] ?? PRESETS[k].code;
+  history.replaceState(null, "", "#" + k);
+}
+$("preset").addEventListener("change", () => { cache[$("preset").dataset.cur] = code.value; $("preset").dataset.cur = $("preset").value; loadPreset(); clearOutput(); });
+$("preset").dataset.cur = $("preset").value;
+$("reset").addEventListener("click", () => { delete cache[$("preset").value]; loadPreset(); clearOutput(); });
+code.addEventListener("keydown", (e) => {
+  if (e.key === "Tab" && !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey) {
+    e.preventDefault();
+    const s = code.selectionStart;
+    code.setRangeText("    ", s, code.selectionEnd, "end");
+  } else if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); run(); }
+});
+
+function setStatus(t) { statusEl.textContent = t; }
+function setButtons() { runBtn.disabled = !ready || running; stopBtn.disabled = !running; }
+
+function startWorker() {
+  ready = false; running = false; setButtons();
+  if (worker) worker.terminate();
+  worker = new Worker("worker.js", { type: "module" });
+  worker.onmessage = (e) => {
+    const m = e.data;
+    if (m.t === "status") setStatus(m.text);
+    else if (m.t === "ready") { ready = true; setStatus("Ready · Ctrl/⌘+Enter to run"); setButtons(); }
+    else if (m.t === "fatal") { setStatus("Could not load the Python runtime: " + m.text); }
+    else if (m.t === "out") appendConsole(m.text, m.err);
+    else if (m.t === "ev") handle(JSON.parse(m.data));
+  };
+  worker.onerror = (e) => setStatus("Worker error: " + (e.message || "unknown"));
+}
+
+function clearOutput() {
+  counters = { pub: 0, ok: 0, retry: 0, skip: 0, dlq: 0 };
+  renderCounters();
+  timeline.replaceChildren(li("empty", "Press Run to see what happens."));
+  dlq.replaceChildren(li("empty", "Empty"));
+  cons.textContent = ""; $("elapsed").textContent = "";
+}
+function li(cls, text) { const x = document.createElement("li"); x.className = cls; x.textContent = text; return x; }
+function renderCounters() {
+  $("n-pub").textContent = counters.pub; $("n-ok").textContent = counters.ok;
+  $("n-retry").textContent = counters.retry; $("n-skip").textContent = counters.skip; $("n-dlq").textContent = counters.dlq;
+}
+function appendConsole(text, err) {
+  const s = document.createElement("span"); if (err) s.className = "e"; s.textContent = text + "\n"; cons.append(s);
+  cons.scrollTop = cons.scrollHeight;
+}
+const short = (id) => (id || "").slice(0, 8);
+function row(ms, tag, cls, html) {
+  if (timeline.firstChild && timeline.firstChild.classList.contains("empty")) timeline.replaceChildren();
+  const x = document.createElement("li");
+  const t = document.createElement("span"); t.className = "ms"; t.textContent = "+" + ms + " ms";
+  const g = document.createElement("span"); g.className = "tag t-" + cls; g.textContent = tag;
+  const w = document.createElement("span"); w.className = "what"; w.append(html);
+  x.append(t, g, w); timeline.append(x); timeline.scrollTop = timeline.scrollHeight;
+}
+function frag(parts) {
+  const f = document.createDocumentFragment();
+  for (const p of parts) {
+    if (typeof p === "string") f.append(p);
+    else { const e = document.createElement(p.tag || "code"); e.textContent = p.text; if (p.cls) e.className = p.cls; f.append(e); }
+  }
+  return f;
+}
+
+function handle(ev) {
+  switch (ev.t) {
+    case "started": break;
+    case "publish":
+      counters.pub += ev.redelivery ? 0 : 1;
+      row(ev.ms, ev.redelivery ? "again" : "publish", "publish",
+        frag([{text: ev.event || "?"}, ` → ${ev.channel} `, {tag: "small", text: "id " + short(ev.id) + (ev.redelivery ? " · same message redelivered" : "")}]));
+      break;
+    case "start":
+      row(ev.ms, "run", "start", frag([{text: ev.handler}, ` attempt ${ev.attempt} `, {tag: "small", text: ev.event + " · id " + short(ev.id)}]));
+      break;
+    case "retry":
+      counters.retry++;
+      row(ev.ms, "retry", "retry", frag([`attempt ${ev.attempt} failed, next in ${ev.delay_ms} ms `, {tag: "small", text: "id " + short(ev.id)}, {tag: "div", cls: "err", text: ev.error}]));
+      break;
+    case "end": {
+      const m = {success: ["ok", "success"], skip: ["skip", "skip"], dlq: ["dlq", "dlq"], error: ["error", "error"], retry: null}[ev.outcome];
+      if (!m) break; // "retry" is already shown by the retry row
+      if (ev.outcome === "success") counters.ok++;
+      if (ev.outcome === "skip") counters.skip++;
+      if (ev.outcome === "dlq") counters.dlq++;
+      const label = {success: "ok", skip: "skipped", dlq: "to DLQ", error: "failed"}[ev.outcome];
+      const note = ev.outcome === "skip" ? " already processed, handler not called" : ev.outcome === "success" ? ` in ${ev.took_ms} ms` : "";
+      const parts = [{text: ev.handler}, ` attempt ${ev.attempt}${note} `, {tag: "small", text: "id " + short(ev.id)}];
+      if (ev.error) parts.push({tag: "div", cls: "err", text: ev.error});
+      row(ev.ms, label, m[0] === "ok" ? "success" : m[0], frag(parts));
+      break; }
+    case "dlq": {
+      if (dlq.firstChild && dlq.firstChild.classList.contains("empty")) dlq.replaceChildren();
+      const x = document.createElement("li");
+      const h = document.createElement("div");
+      h.append(frag([{text: ev.event || ev.channel}, ` · id ${short(ev.id)} · `, {tag: "span", cls: "err", text: `${ev.error_type || "error"}: ${ev.error_message || ""}`}]));
+      const p = document.createElement("pre");
+      p.textContent = ev.raw ?? JSON.stringify({handler: ev.handler, data: ev.data}, null, 2);
+      x.append(h, p); dlq.append(x);
+      break; }
+    case "error": {
+      const label = {startup: "Startup error", code: "Error in your code", scenario: "Error in scenario()"}[ev.where] || "Error";
+      appendConsole(label + ":\n" + ev.text, true);
+      row(ev.ms, "error", "error", frag([label + ". See the console."]));
+      break; }
+    case "done":
+      running = false; clearTimeout(watchdog); setButtons();
+      $("elapsed").textContent = `finished in ${ev.ms} ms`;
+      setStatus("Done · edit the code and run again");
+      break;
+  }
+  renderCounters();
+}
+
+function run() {
+  if (!ready || running) return;
+  clearOutput(); running = true; setButtons(); setStatus("Running…");
+  worker.postMessage({ t: "run", code: code.value });
+  watchdog = setTimeout(() => stop("Stopped: the run took longer than 45 s."), 45000);
+}
+function stop(msg) {
+  clearTimeout(watchdog);
+  appendConsole(msg || "Stopped.", true);
+  startWorker(); setStatus((msg || "Stopped") + " Restarting runtime…");
+}
+runBtn.addEventListener("click", run);
+stopBtn.addEventListener("click", () => stop("Stopped by you."));
+
+loadPreset(); clearOutput(); startWorker();
+</script>
+</body>
+</html>
