@@ -82,6 +82,18 @@ pre.out .e{color:#fca5a5}
 .note{margin:12px 0 60px;color:var(--muted);font-size:14px;border-left:3px solid var(--line);padding-left:14px}
 footer{padding:28px 0;color:var(--muted);font-size:14px;border-top:1px solid var(--line)}
 .sr{position:absolute;left:-9999px}
+@media(max-width:600px){
+  .wrap{padding:0 16px}
+  header.nav .wrap{height:54px}
+  nav a{margin-left:14px;font-size:14px}
+  h1{margin-top:22px}
+  .bar select{flex:1 1 100%}
+  .bar button{flex:1}
+  #status{flex-basis:100%;margin-left:0}
+  textarea#code{min-height:380px;font-size:12.5px}
+  #timeline{height:280px}
+  #timeline li{grid-template-columns:62px 64px 1fr;gap:8px;padding:6px 10px}
+}
 </style>
 </head>
 <body>

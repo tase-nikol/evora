@@ -77,7 +77,33 @@ tr:last-child td{border-bottom:0}
 .note strong{display:block;margin-bottom:4px}
 footer{padding:40px 0;color:var(--muted);font-size:14px;border-top:1px solid var(--line)}
 footer .wrap{display:flex;justify-content:space-between;flex-wrap:wrap;gap:12px}
-</style>
+.tablewrap{overflow-x:auto;-webkit-overflow-scrolling:touch;border-radius:var(--radius)}
+.tablewrap table{min-width:560px}
+pre,.install code{max-width:100%}
+.two>*{min-width:0}
+@media(max-width:720px){
+  nav a.opt{display:none}
+  nav a{margin-left:16px}
+}
+@media(max-width:600px){
+  body{font-size:15.5px}
+  .wrap{padding:0 16px}
+  header.nav .wrap{height:54px}
+  .hero{padding:48px 0 36px}
+  .lead{font-size:17px;margin-bottom:24px}
+  section{padding:48px 0}
+  .sub{margin-bottom:28px}
+  .two{gap:24px}
+  .cta{flex-direction:column;align-items:stretch}
+  .btn{text-align:center;padding:13px 18px}
+  .install{margin-top:24px;padding:12px 14px}
+  .install code{font-size:14px}
+  .install button{padding:10px 14px}
+  pre{padding:14px;font-size:12.5px;border-radius:10px}
+  .card{padding:18px}
+  th,td{padding:10px 12px;font-size:14px}
+  footer .wrap{flex-direction:column}
+}</style>
 </head>
 <body>
 
@@ -85,11 +111,11 @@ footer .wrap{display:flex;justify-content:space-between;flex-wrap:wrap;gap:12px}
   <div class="wrap">
     <a class="logo" href="#"><span>Evora</span></a>
     <nav>
-      <a href="#why">Why</a>
-      <a href="#example">Example</a>
+      <a class="opt" href="#why">Why</a>
+      <a class="opt" href="#example">Example</a>
       <a href="playground/">Playground</a>
-      <a href="#brokers">Brokers</a>
-      <a href="#limits">Limitations</a>
+      <a class="opt" href="#brokers">Brokers</a>
+      <a class="opt" href="#limits">Limitations</a>
       <a href="docs/">Docs</a>
       <a href="https://github.com/tase-nikol/evora">GitHub</a>
     </nav>
@@ -182,14 +208,14 @@ app.add_handler(send_welcome)
   <div class="wrap">
     <h2>Pick your broker and store</h2>
     <p class="sub">One programming model, swappable infrastructure.</p>
-    <table>
+    <div class="tablewrap"><table>
       <tr><th>Component</th><th>Options</th><th>Notes</th></tr>
       <tr><td>Broker</td><td>Redis Streams</td><td>Consumer groups, ZSET retries, idle-message reclaim, DLQ stream</td></tr>
       <tr><td></td><td>RabbitMQ</td><td>aio-pika, durable TTL retry queues, DLQ, optional topic-exchange bindings</td></tr>
       <tr><td></td><td>Memory</td><td>For tests. No persistence and no retries</td></tr>
       <tr><td>Idempotency store</td><td>Redis, SQLite, in-memory</td><td>Or implement the small store interface yourself</td></tr>
       <tr><td>Observability</td><td>OpenTelemetry, in-memory counters</td><td>Metrics for consume, retry, publish and handler duration</td></tr>
-    </table>
+    </table></div>
   </div>
 </section>
 
